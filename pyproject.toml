@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rss-automated"
+version = "2.0.0"
+description = "Linux desktop RSS client that downloads new videos with yt-dlp, deduplicated by canonical URL"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "feedparser>=6.0",
+    # PyGObject, GTK 4 and libadwaita come from the distribution
+    # (python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1); see README.
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+rssa = "rss_automated.cli:main"
+rssa-daemon = "rss_automated.daemon:main"
+
+[project.gui-scripts]
+rss-automated = "rss_automated.gui.app:main"
+
+[tool.setuptools.packages.find]
+include = ["rss_automated*"]
+
+[tool.setuptools.package-data]
+"rss_automated.gui" = ["*.css"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

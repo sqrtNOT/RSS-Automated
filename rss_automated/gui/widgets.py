@@ -1,0 +1,274 @@
+"""Item rows, thumbnails and small formatting helpers."""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import re
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+from gi.repository import Gdk, GLib, Gtk, Pango
+
+from .. import USER_AGENT, paths
+
+STATE_LABELS = {
+    "new": ("", ""),
+    "pending_review": ("Review", "review"),
+    "dismissed": ("Dismissed", "dim"),
+    "queued": ("Queued", "dim"),
+    "waiting": ("Waiting", "warning"),
+    "downloading": ("Downloading", "accent"),
+    "downloaded": ("✓ Downloaded", "success"),
+    "failed": ("⚠ Failed", "error"),
+    "needs_auth": ("🔒 Needs sign-in", "warning"),
+    "deleted_local": ("File deleted", "dim"),
+}
+
+KIND_LABELS = {"short": "Short", "live": "Live", "upcoming": "Upcoming", "audio": "Audio", "article": "Article"}
+
+
+def ago(ts: float | None) -> str:
+    if not ts:
+        return ""
+    d = time.time() - ts
+    if d < 0:
+        return "soon"
+    for unit, size in (("y", 365 * 86400), ("mo", 30 * 86400), ("d", 86400), ("h", 3600), ("m", 60)):
+        if d >= size:
+            return f"{int(d // size)}{unit} ago"
+    return "just now"
+
+
+def until(ts: float | None) -> str:
+    if not ts:
+        return ""
+    d = ts - time.time()
+    if d <= 0:
+        return "now"
+    if d < 3600:
+        return f"in {max(1, int(d // 60))} min"
+    if d < 86400:
+        return f"in {int(d // 3600)} h"
+    return f"in {int(d // 86400)} d"
+
+
+def duration(seconds: int | None) -> str:
+    if not seconds:
+        return ""
+    h, rem = divmod(int(seconds), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def size(n: int | None) -> str:
+    if not n:
+        return ""
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+URL_RE = re.compile(r"https?://[^\s<>\"]+")
+
+
+def linkify(text: str) -> str:
+    """Plain text -> Pango markup with clickable links. Nothing from the feed is treated as markup."""
+    out, pos = [], 0
+    for m in URL_RE.finditer(text):
+        out.append(html.escape(text[pos:m.start()], quote=False))
+        url = m.group(0).rstrip(".,);]")
+        out.append(f'<a href="{html.escape(url)}">{html.escape(url, quote=False)}</a>')
+        pos = m.start() + len(url)
+    out.append(html.escape(text[pos:], quote=False))
+    return "".join(out)
+
+
+class Thumbnails:
+    """Downloads thumbnails into the cache dir off the main thread."""
+
+    MAX_BYTES = 3 * 1024 * 1024
+
+    def __init__(self) -> None:
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="thumbs")
+        self.dir = paths.thumbs_dir()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.textures: dict[str, Gdk.Texture] = {}
+        self.pending: dict[str, list[Callable[[Gdk.Texture], None]]] = {}
+        self.lock = threading.Lock()
+
+    def path_for(self, url: str) -> Path:
+        return self.dir / (hashlib.sha1(url.encode()).hexdigest() + ".img")
+
+    def get(self, url: str | None, callback: Callable[[Gdk.Texture], None]) -> None:
+        if not url or urlsplit(url).scheme not in ("http", "https"):
+            return
+        if url in self.textures:
+            callback(self.textures[url])
+            return
+        with self.lock:
+            if url in self.pending:
+                self.pending[url].append(callback)
+                return
+            self.pending[url] = [callback]
+        self.pool.submit(self._load, url)
+
+    def _load(self, url: str) -> None:
+        path = self.path_for(url)
+        try:
+            if not path.exists():
+                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    data = resp.read(self.MAX_BYTES + 1)
+                if len(data) > self.MAX_BYTES:
+                    raise ValueError("thumbnail too large")
+                tmp = path.with_suffix(".tmp")
+                tmp.write_bytes(data)
+                tmp.replace(path)
+        except Exception:  # noqa: BLE001 - a missing thumbnail is cosmetic
+            with self.lock:
+                self.pending.pop(url, None)
+            return
+        GLib.idle_add(self._deliver, url, path)
+
+    def _deliver(self, url: str, path: Path) -> bool:
+        with self.lock:
+            callbacks = self.pending.pop(url, [])
+        try:
+            texture = Gdk.Texture.new_from_filename(str(path))
+        except GLib.Error:
+            return GLib.SOURCE_REMOVE
+        self.textures[url] = texture
+        for cb in callbacks:
+            cb(texture)
+        return GLib.SOURCE_REMOVE
+
+
+class SizedPicture(Gtk.Picture):
+    """A Picture that asks for a fixed width and keeps 16:9, instead of the image's own size."""
+
+    def __init__(self, width: int, shrink: bool = False, **kwargs: Any):
+        super().__init__(content_fit=Gtk.ContentFit.COVER, can_shrink=True, **kwargs)
+        self.width = width
+        self.shrink = shrink
+
+    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return (0 if self.shrink else self.width), self.width, -1, -1
+        # Only the shrinkable (detail) picture follows the offered width; row thumbnails stay fixed.
+        w = min(for_size, self.width) if (self.shrink and for_size > 0) else self.width
+        h = round(w * 9 / 16)
+        return h, h, -1, -1
+
+
+class ItemRow(Gtk.ListBoxRow):
+    """One row in the item list."""
+
+    def __init__(self, item: dict[str, Any], thumbs: Thumbnails,
+                 on_action: Callable[[list[int], str], None]):
+        super().__init__()
+        self.item_id: int = item["id"]
+        self.item: dict[str, Any] = item
+        self.on_action = on_action
+        self.add_css_class("item-row")
+        self.reorderable = False
+
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin_top=6, margin_bottom=6,
+                      margin_start=6, margin_end=6)
+        self.set_child(box)
+
+        frame = Gtk.Frame(css_classes=["thumb"])
+        self.picture = SizedPicture(128)
+        frame.set_child(self.picture)
+        self.duration_label = Gtk.Label(css_classes=["duration-badge"], halign=Gtk.Align.END, valign=Gtk.Align.END,
+                                        visible=False)
+        overlay = Gtk.Overlay(child=frame, valign=Gtk.Align.CENTER)
+        overlay.add_overlay(self.duration_label)
+        box.append(overlay)
+        self.thumb_url = None
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True, valign=Gtk.Align.CENTER)
+        self.title = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=2,
+                               ellipsize=Pango.EllipsizeMode.END)
+        self.subtitle = Gtk.Label(xalign=0, css_classes=["dim-label", "caption"], ellipsize=Pango.EllipsizeMode.END)
+        chips = Gtk.Box(spacing=6)
+        self.state_chip = Gtk.Label(css_classes=["chip"])
+        self.kind_chip = Gtk.Label(css_classes=["chip", "dim"])
+        chips.append(self.state_chip)
+        chips.append(self.kind_chip)
+        self.progress = Gtk.ProgressBar(visible=False, show_text=False, valign=Gtk.Align.CENTER, hexpand=True)
+        chips.append(self.progress)
+        text.append(self.title)
+        text.append(self.subtitle)
+        text.append(chips)
+        box.append(text)
+
+        self.buttons = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+        box.append(self.buttons)
+        self.thumbs = thumbs
+        self.update(item)
+
+    def _button(self, icon: str, tooltip: str, action: str, *classes: str) -> Gtk.Button:
+        b = Gtk.Button(icon_name=icon, tooltip_text=tooltip, css_classes=["flat", "circular", *classes],
+                       valign=Gtk.Align.CENTER)
+        b.connect("clicked", lambda *_: self.on_action([self.item_id], action))
+        return b
+
+    def update(self, item: dict[str, Any]) -> None:
+        self.item = item
+        title = html.escape(item["title"] or item["canonical_url"])
+        self.title.set_markup(title if item["read"] else f"<b>{title}</b>")
+        bits = [item.get("feed_name") or "", ago(item.get("published_at") or item.get("first_seen_at"))]
+        if item.get("download_bytes") and item["state"] == "downloaded":
+            bits.append(size(item["download_bytes"]))
+        self.subtitle.set_text(" · ".join(b for b in bits if b))
+        label, cls = STATE_LABELS.get(item["state"], (item["state"], ""))
+        self.state_chip.set_text(label)
+        self.state_chip.set_visible(bool(label))
+        self.state_chip.set_css_classes(["chip", cls] if cls else ["chip"])
+        kind = KIND_LABELS.get(item.get("media_kind") or "", "")
+        self.kind_chip.set_text(kind)
+        self.kind_chip.set_visible(bool(kind))
+        d = duration(item.get("duration_s"))
+        self.duration_label.set_text(d)
+        self.duration_label.set_visible(bool(d))
+        self.progress.set_visible(item["state"] == "downloading")
+        if item.get("thumbnail_url") != self.thumb_url:
+            self.thumb_url = item.get("thumbnail_url")
+            self.picture.set_paintable(None)
+            self.thumbs.get(self.thumb_url, self._set_thumb)
+
+        while (child := self.buttons.get_first_child()) is not None:
+            self.buttons.remove(child)
+        state = item["state"]
+        if state in ("pending_review", "new", "failed", "deleted_local", "dismissed", "needs_auth"):
+            retry = state in ("failed", "needs_auth")
+            self.buttons.append(self._button("view-refresh-symbolic" if retry else "folder-download-symbolic",
+                                             "Retry (d)" if retry else "Download (d)", "download"))
+        if state in ("pending_review", "new"):
+            self.buttons.append(self._button("window-close-symbolic", "Dismiss (x)", "dismiss"))
+        if state in ("queued", "downloading", "waiting"):
+            self.buttons.append(self._button("process-stop-symbolic", "Cancel", "cancel"))
+        if state == "downloaded" and item.get("local_path"):
+            self.buttons.append(self._button("media-playback-start-symbolic", "Play (Enter)", "play"))
+        if self.reorderable and state == "queued":
+            handle = Gtk.Image(icon_name="list-drag-handle-symbolic", css_classes=["dim-label", "drag-handle"],
+                               tooltip_text="Drag to reorder (Alt+↑/↓)", valign=Gtk.Align.CENTER, margin_start=4)
+            self.buttons.append(handle)
+
+    def _set_thumb(self, texture: Gdk.Texture) -> None:
+        self.picture.set_paintable(texture)
+
+    def set_progress(self, pct: float, speed: str, eta: str) -> None:
+        self.progress.set_visible(True)
+        if pct >= 0:
+            self.progress.set_fraction(min(pct, 100) / 100)
+        self.state_chip.set_text(f"{pct:.0f}%" + (f" · {speed}" if speed and speed != "NA" else ""))
+        self.state_chip.set_css_classes(["chip", "accent"])

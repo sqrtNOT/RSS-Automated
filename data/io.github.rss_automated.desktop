@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=RSS-automated
+GenericName=Feed Reader
+Comment=Follow feeds and YouTube channels, and download new videos automatically
+Exec=rss-automated %U
+Icon=io.github.rss_automated
+Terminal=false
+Categories=Network;Feed;AudioVideo;GTK;
+Keywords=rss;atom;youtube;yt-dlp;podcast;download;
+StartupNotify=true
+DBusActivatable=false
+X-GNOME-UsesNotifications=true

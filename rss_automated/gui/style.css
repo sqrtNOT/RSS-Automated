@@ -1,0 +1,49 @@
+.item-list row.item-row { border-radius: 8px; }
+
+.thumb { border-radius: 6px; }
+.thumb > * { border-radius: 6px; }
+
+.duration-badge {
+  background: alpha(black, 0.75);
+  color: white;
+  font-size: 0.8em;
+  font-feature-settings: "tnum";
+  padding: 0 4px;
+  margin: 4px;
+  border-radius: 4px;
+}
+
+.chip {
+  font-size: 0.8em;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: alpha(currentColor, 0.1);
+}
+.chip.review { background: alpha(@accent_bg_color, 0.2); color: @accent_color; }
+.chip.accent { background: alpha(@accent_bg_color, 0.2); color: @accent_color; }
+.chip.success { background: alpha(@success_bg_color, 0.2); color: @success_color; }
+.chip.error { background: alpha(@error_bg_color, 0.2); color: @error_color; }
+.chip.warning { background: alpha(@warning_bg_color, 0.2); color: @warning_color; }
+.chip.dim { opacity: 0.7; }
+
+.badge {
+  font-size: 0.8em;
+  font-weight: 700;
+  font-feature-settings: "tnum";
+  padding: 0 7px;
+  border-radius: 999px;
+  background: alpha(currentColor, 0.12);
+}
+
+image.warning { color: @warning_color; }
+label.error { color: @error_color; }
+.detail-actions { margin-bottom: 6px; }
+
+/* Sidebar: feeds, folders and tags with unread items stand out */
+row.source-row.has-new label { font-weight: 700; }
+row.source-row.has-new .badge { background: @accent_bg_color; color: @accent_fg_color; }
+row.source-row.no-new > box > label,
+row.source-row.no-new > box > image { opacity: 0.55; }
+row.source-row.no-new:selected > box > label,
+row.source-row.no-new:selected > box > image { opacity: 1; }

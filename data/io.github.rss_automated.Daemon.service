@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=io.github.rss_automated.Daemon
+Exec=@BINDIR@/rssa-daemon
+SystemdService=rss-automated.service

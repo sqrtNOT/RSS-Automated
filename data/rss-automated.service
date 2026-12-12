@@ -1,0 +1,18 @@
+[Unit]
+Description=RSS-automated feed refresh and download service
+Documentation=file://@PREFIX@/share/doc/rss-automated/README.md
+After=graphical-session.target network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=io.github.rss_automated.Daemon
+ExecStart=@BINDIR@/rssa-daemon
+Restart=on-failure
+RestartSec=10
+# Lower priority than interactive work; downloads are background jobs.
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=graphical-session.target
