@@ -155,15 +155,72 @@ def name_has_owner(conn: Any) -> bool:
 
 def ensure_daemon(conn: Any, wait_s: float = 15.0) -> None:
     """Start the daemon if nothing owns the bus name: D-Bus activation first
-    (works once the service file is installed), else spawn it directly."""
+    (works once the service file is installed), else spawn it directly. A running
+    service that is older than this code (the database schema is behind) is restarted."""
+    import time
+
+    if name_has_owner(conn):
+        if not schema_behind():
+            return
+        # The service is an older build than this client (it was upgraded but never
+        # restarted), so the database hasn't been migrated. Restart it on the new code.
+        _stop_daemon(conn, wait_s)
+    _start_daemon(conn, wait_s)
+    deadline = time.time() + MIGRATE_WAIT_S
+    while schema_behind():
+        if time.time() > deadline:
+            raise DaemonError("the background service didn't update the database; "
+                              "see `journalctl --user -u rss-automated`")
+        time.sleep(0.2)
+
+
+MIGRATE_WAIT_S = 120.0
+
+
+def schema_behind() -> bool:
+    """True when the database exists and is on an older schema than this code."""
+    import sqlite3
+
+    from . import paths
+    from .db import SCHEMA_VERSION
+
+    path = paths.db_file()
+    if not path.exists():
+        return False
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            return conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
+def _stop_daemon(conn: Any, wait_s: float) -> None:
+    import time
+
+    from gi.repository import GLib
+
+    try:
+        conn.call_sync(DBUS_NAME, DBUS_PATH, DBUS_IFACE, "Quit", None, None, 0, 5000, None)
+    except GLib.Error:
+        pass
+    deadline = time.time() + wait_s
+    while name_has_owner(conn):
+        if time.time() > deadline:
+            raise DaemonError("the background service is an older version and didn't stop; "
+                              "run `systemctl --user restart rss-automated`")
+        time.sleep(0.2)
+
+
+def _start_daemon(conn: Any, wait_s: float) -> None:
     import subprocess
     import sys
     import time
 
     from gi.repository import GLib
 
-    if name_has_owner(conn):
-        return
     try:
         conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "StartServiceByName",
                        GLib.Variant("(su)", (DBUS_NAME, 0)), GLib.VariantType("(u)"), 0, int(wait_s * 1000), None)
