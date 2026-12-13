@@ -221,7 +221,7 @@ class FeedSettingsDialog(Adw.PreferencesDialog):
             shown = policy.shown_types(f)
             tg = Adw.PreferencesGroup(
                 title="Show from this channel",
-                description="Switched-off types are hidden here and in Review, Unread and search, and never "
+                description="Switched-off types are hidden here and in Review, All Items and search, and never "
                             "download. Turn one back on and its videos come back.")
             for ctype, label in (("video", "Videos"), ("short", "Shorts"), ("live", "Live streams")):
                 row = switch(label, ctype in shown)

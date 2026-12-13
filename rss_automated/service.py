@@ -472,8 +472,9 @@ class Service:
                 self.db.execute("UPDATE items SET watched = ?, read = CASE WHEN ? THEN 1 ELSE read END WHERE id = ?",
                                 (int(action == "watched"), int(action == "watched"), item_id))
             elif action == "delete_local":
-                if item["local_path"]:
-                    trash(item["local_path"])
+                if item["local_path"] and not trash(item["local_path"]):
+                    # Leave it marked as downloaded: the file is still there.
+                    raise ServiceError(f"Couldn't move {Path(item['local_path']).name} to the trash")
                 if item["state"] == db.DOWNLOADED:
                     self.db.execute("UPDATE items SET state = 'deleted_local' WHERE id = ?", (item_id,))
             else:

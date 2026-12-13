@@ -403,7 +403,6 @@ class Database:
             out[r["state"]] = r["n"]
         out["pending_review"] = self.scalar(
             "SELECT count(*) FROM items WHERE state = 'pending_review' AND hidden = 0") or 0
-        out["unread"] = self.scalar("SELECT count(*) FROM items WHERE read = 0 AND state != 'dismissed' AND hidden = 0") or 0
         out["all"] = self.scalar("SELECT count(*) FROM items WHERE hidden = 0") or 0
         out["feeds"] = {
             r["feed_id"]: r["n"]
@@ -449,8 +448,6 @@ def list_items(db: Database, view: str, *, feed_id: int | None = None, folder_id
     order = "coalesce(i.published_at, i.first_seen_at) DESC"
     if view == "review":
         where.append("i.state = 'pending_review'")
-    elif view == "unread":
-        where.append("i.read = 0 AND i.state != 'dismissed'")
     elif view == "downloads":
         where.append("i.state IN ('queued', 'downloading', 'waiting')")
         order = "CASE i.state WHEN 'downloading' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, i.queue_pos, i.id"

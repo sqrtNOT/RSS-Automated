@@ -258,6 +258,8 @@ class ItemRow(Gtk.ListBoxRow):
             self.buttons.append(self._button("process-stop-symbolic", "Cancel", "cancel"))
         if state == "downloaded" and item.get("local_path"):
             self.buttons.append(self._button("media-playback-start-symbolic", "Play (Enter)", "play"))
+        if state == "downloaded":
+            self.buttons.append(self._button("user-trash-symbolic", "Move to Trash (Delete)", "delete_local"))
         if self.reorderable and state == "queued":
             handle = Gtk.Image(icon_name="list-drag-handle-symbolic", css_classes=["dim-label", "drag-handle"],
                                tooltip_text="Drag to reorder (Alt+↑/↓)", valign=Gtk.Align.CENTER, margin_start=4)

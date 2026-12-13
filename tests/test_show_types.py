@@ -42,7 +42,6 @@ def test_hidden_types_never_show_or_download(service):
     assert [item(service, v)["content_type"] for v in (VIDEO[0], SHORT[0], LIVE[0])] == ["video", "short", "live"]
     assert visible(service) == ["a video"]
     assert visible(service, "feed", feed_id=feed_id) == ["a video"]
-    assert visible(service, "unread") == ["a video"]
     assert db.list_items(service.db, "all", search="stream") == []
     assert service.db.counts()["feeds"].get(feed_id) == 1
 

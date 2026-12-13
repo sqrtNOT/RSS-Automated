@@ -248,7 +248,7 @@ The feed only has the latest 15 entries. If a feed's `last_success_at` gap is lo
 ### 6.5b Upload types (YouTube channels)
 - `filters.show` lists the types a channel shows: `video`, `short`, `live` (absent = all).
 - Types come from YouTube's per-type upload playlists, each with its own RSS feed: `UULF` + id (videos), `UUSH` (Shorts), `UULV` (live streams). These are disjoint and cover the uploads; a 404 means the channel has none of that type. They're fetched on refresh only for channels with a type switched off, and when the switches change. `items.content_type` stores the result (NULL = unknown, shown).
-- `items.hidden` = the type is known and every feed carrying the item has it switched off. It's recomputed when types, switches or sources change. Hidden items are left out of Review, Unread, All Items, feed/folder/tag views, search and badge counts; Downloading, Downloaded and Failed still show them. New hidden items are stored as `new` and read, never queued. A hidden item reaching the queue is skipped unless the user started it, and yt-dlp's `live_status` labels unclassified streams before download.
+- `items.hidden` = the type is known and every feed carrying the item has it switched off. It's recomputed when types, switches or sources change. Hidden items are left out of Review, All Items, feed/folder/tag views, search and badge counts; Downloading, Downloaded and Failed still show them. New hidden items are stored as `new` and read, never queued. A hidden item reaching the queue is skipped unless the user started it, and yt-dlp's `live_status` labels unclassified streams before download.
 
 ### 6.6 Download manager
 - A user-ordered **queue** (`items.queue_pos`). An item you start by hand goes after your other manual items and ahead of automatic ones. You can drag to reorder, or move items up, down, to the top or to the end. Global concurrency defaults to **2**, plus a per-host cap of 1 and an optional pause between two downloads from the same host (`downloads.host_delay`, default 5 s).
@@ -315,7 +315,6 @@ A three-pane layout in the standard feed-reader style, built with libadwaita (`A
 ### 8.1 Sidebar
 - **Smart views** (with counts):
   - **Review** (pending_review): the main manual inbox.
-  - **Unread**.
   - **Downloading** (with total progress).
   - **Downloaded**.
   - **Failed**.
@@ -328,14 +327,15 @@ A three-pane layout in the standard feed-reader style, built with libadwaita (`A
 - Rows show thumbnail, title, feed name, age, duration (if known), and a state chip (Queued, 43 %, ✓ Downloaded, ⚠ Failed).
 - Filter bar: search (title and description, using SQLite FTS5), media kind, state.
 - Multi-select and bulk actions: Download, Dismiss, Mark read, Delete local file.
-- Keyboard: `j/k` move, `Space` open details, `d` download, `x` dismiss, `m` toggle read, `o` open in browser, `Enter` play local file.
+- Keyboard: `j/k` move, `Space` open details, `d` download, `x` dismiss, `m` toggle read, `o` open in browser, `Enter` play local file, `Delete` move a downloaded file to the trash.
+- Downloaded rows have Play and Move to Trash buttons, so the Downloaded view works as a watch list: play a video, then trash it. Trashing asks first, names the video, and selects the next one. If the file can't be trashed the item stays Downloaded and an error is shown.
 
 ### 8.3 Detail pane
 - Large thumbnail, title, channel, publish date and description, with links made clickable.
 - Actions depend on state:
   - **Download** (with a profile dropdown) or **Dismiss**.
   - **Play** (`xdg-open`, or a configured player such as `mpv`).
-  - **Show in Files**.
+  - **Show in Files** and **Move to Trash** (when downloaded).
   - **Open in browser**.
   - **Retry** (when failed), with an expandable yt-dlp log.
 - A "Seen in" list shows every feed that carried this item, which makes dedup visible.

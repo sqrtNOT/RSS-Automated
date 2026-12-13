@@ -37,7 +37,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import APP_ID  # noqa: E402
 
-VIEWS = ("review", "unread", "downloads", "downloaded", "failed", "all")
+VIEWS = ("review", "downloads", "downloaded", "failed", "all")
 
 
 class App(Adw.Application):

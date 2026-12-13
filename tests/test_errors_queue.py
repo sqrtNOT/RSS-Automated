@@ -346,3 +346,24 @@ def test_channel_folders_option(service, tmp_path, channel_folders, expected):
                                folder="My Chan", profile=service.db.profiles()[0], temp_dir=tmp_path / "t",
                                archive=None, channel_folders=channel_folders)
     assert argv[argv.index("-o") + 1] == expected
+
+
+def test_delete_local_trashes_the_file_or_leaves_it_downloaded(service, tmp_path, monkeypatch):
+    from rss_automated import service as service_mod
+    subscribe(service, CH_A, [("vidvidvid01", "a video")], policy="manual")
+    it = service.db.one("SELECT * FROM items")
+    f = tmp_path / "a video.mkv"
+    f.write_text("x")
+    service.db.execute("UPDATE items SET state = 'downloaded', local_path = ? WHERE id = ?", (str(f), it["id"]))
+
+    monkeypatch.setattr(service_mod, "trash", lambda p: False)
+    with pytest.raises(service_mod.ServiceError, match="trash"):
+        service.set_items([it["id"]], "delete_local")
+    assert service.db.one("SELECT state FROM items")["state"] == db.DOWNLOADED
+
+    trashed = []
+    monkeypatch.setattr(service_mod, "trash", lambda p: trashed.append(p) or True)
+    service.set_items([it["id"]], "delete_local")
+    assert trashed == [str(f)]
+    assert service.db.one("SELECT state FROM items")["state"] == "deleted_local"
+    assert db.list_items(service.db, "downloaded") == []

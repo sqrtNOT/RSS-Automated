@@ -116,7 +116,7 @@ def cmd_status(c: Client, a: argparse.Namespace) -> None:
     print(f"rssa-daemon {s['version']}")
     print(f"  feeds: {len(d.feeds())}, next refresh {_until(s['next_refresh'])}"
           + (f", refreshing {len(s['refreshing'])}" if s["refreshing"] else ""))
-    print(f"  review: {counts['pending_review']}  unread: {counts['unread']}  queued: {dl['queued']}  "
+    print(f"  review: {counts['pending_review']}  queued: {dl['queued']}  "
           f"waiting: {dl['waiting']}  downloaded: {counts['downloaded']}  failed: {counts['failed']}"
           + (f"  needs sign-in: {counts['needs_auth']}" if counts.get("needs_auth") else ""))
     for item_id, (pct, speed, eta) in dl["progress"].items():
@@ -259,7 +259,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("list", help="list items")
     s.add_argument("view", nargs="?", default="review",
-                   choices=["review", "unread", "downloads", "downloaded", "failed", "all", "feed"])
+                   choices=["review", "downloads", "downloaded", "failed", "all", "feed"])
     s.add_argument("--feed", type=int)
     s.add_argument("-s", "--search")
     s.add_argument("-n", "--limit", type=int, default=50)

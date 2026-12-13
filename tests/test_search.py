@@ -57,3 +57,4 @@ def test_search_within_a_view_and_count_only(service):
     assert titles(service, "leaflit", "feed", feed_id=fs) == ["Kinen's Song"]
     assert db.list_items(service.db, "all", search="leaflit", count_only=True) == 2
     assert db.list_items(service.db, "review", search="leaflit", count_only=True) == 0
+

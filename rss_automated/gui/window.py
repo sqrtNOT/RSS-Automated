@@ -21,7 +21,6 @@ PAGE_SIZE = 300
 
 SMART_VIEWS = [
     ("review", "Review", "mail-unread-symbolic"),
-    ("unread", "Unread", "view-list-bullet-symbolic"),
     ("downloads", "Downloading", "folder-download-symbolic"),
     ("downloaded", "Downloaded", "emblem-ok-symbolic"),
     ("failed", "Failed", "dialog-warning-symbolic"),
@@ -30,7 +29,6 @@ SMART_VIEWS = [
 POLICY_ICONS = {"auto": "folder-download-symbolic", "manual": "view-reveal-symbolic", "read_only": "x-office-document-symbolic"}
 EMPTY_TEXT = {
     "review": ("Nothing to review", "New items from feeds set to Manual review show up here."),
-    "unread": ("All caught up", "No unread items."),
     "downloads": ("No downloads running", "Queued and active downloads show up here."),
     "downloaded": ("Nothing downloaded yet", "Downloaded items show up here."),
     "failed": ("No failed downloads", ""),
@@ -106,6 +104,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.rows: dict[int, ItemRow] = {}
         self.sidebar_rows: dict[tuple[str, Any], SidebarRow] = {}
         self.search_text = ""
+        self._select_after: int | None = None
         self._pre_search_view: tuple[str, Any] | None = None
         self._sidebar_headers: dict[str, Gtk.ListBoxRow] = {}
         self.kind_filter = ""
@@ -532,7 +531,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def update_counts(self) -> None:
         c = self.db.counts()
-        mapping = {"review": c["pending_review"], "unread": c["unread"],
+        mapping = {"review": c["pending_review"],
                    "downloads": c["queued"] + c["downloading"] + c["waiting"], "failed": c["failed"] + c.get("needs_auth", 0)}
         for (kind, ident), row in self.sidebar_rows.items():
             if kind in mapping:
@@ -693,6 +692,12 @@ class MainWindow(Adw.ApplicationWindow):
             for i in selected:
                 if i in self.rows:
                     self.list.select_row(self.rows[i])
+            if self._select_after is not None and not any(i in self.rows for i in selected):
+                # The selected video was just deleted: select the one that took its place.
+                rows = self._list_rows()
+                if rows:
+                    self.list.select_row(rows[min(self._select_after, len(rows) - 1)])
+                self._select_after = None
             self.list.handler_unblock_by_func(self._on_selection)
             GLib.idle_add(lambda: self.list_scroller.get_vadjustment().set_value(scroll) and False)
         title = self.view_title()
@@ -786,7 +791,7 @@ class MainWindow(Adw.ApplicationWindow):
         item = self.db.item(item_id) if item_id is not None else None
         if item is None:
             page = Adw.StatusPage(icon_name="video-x-generic-symbolic", title="No item selected",
-                                  description="j/k move · d download · x dismiss · m read/unread · o open in browser · Enter play",
+                                  description="j/k move · d download · x dismiss · m read/unread · o open in browser · Enter play · Delete move a download to the trash",
                                   vexpand=True)
             self.detail_box.append(page)
             return
@@ -871,10 +876,10 @@ class MainWindow(Adw.ApplicationWindow):
         if st == "downloaded" and item["local_path"]:
             btn("Play", "play", "suggested-action")
             btn("Show in Files", "show")
+        if st == "downloaded":
+            btn("Move to Trash", "delete_local", "destructive-action")
         btn("Open in Browser", "browser")
         btn("Mark Unread" if item["read"] else "Mark Read", "unread" if item["read"] else "read", "flat")
-        if st == "downloaded":
-            btn("Move File to Trash", "delete_local", "flat")
         box.append(buttons)
 
         if item["description"]:
@@ -930,9 +935,21 @@ class MainWindow(Adw.ApplicationWindow):
                 self.proxy.call("SetItemState", [item["id"]], "read", "{}")
             return
         if action == "delete_local":
-            self._confirm(f"Move {len(ids)} downloaded file{'s' if len(ids) != 1 else ''} to the trash?",
-                          "You can restore them from the trash.", "Move to Trash",
-                          lambda: self.proxy.call("SetItemState", ids, action, "{}"))
+            ids = [i for i in ids if (self.db.item(i) or {}).get("state") == "downloaded"]
+            if not ids:
+                return
+            if len(ids) == 1:
+                heading = f"Move “{self.db.item(ids[0])['title']}” to the trash?"
+                body = "You can restore it from the trash."
+            else:
+                heading, body = f"Move {len(ids)} downloaded videos to the trash?", "You can restore them from the trash."
+
+            def go() -> None:
+                rows = self._list_rows()
+                positions = [n for n, r in enumerate(rows) if r.item_id in ids]
+                self._select_after = min(positions) if positions else None  # next video takes its place
+                self.proxy.call("SetItemState", ids, action, "{}")
+            self._confirm(heading, body, "Move to Trash", go)
             return
         self.proxy.call("SetItemState", ids, action, "{}")
 
@@ -1056,6 +1073,8 @@ class MainWindow(Adw.ApplicationWindow):
             self.item_action(ids, "read" if unread else "unread")
         elif keyval == Gdk.KEY_o:
             self.item_action(ids[:1], "browser")
+        elif keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
+            self.item_action(ids, "delete_local")
         elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and ids[0] in self.rows:
             self._activate(self.rows[ids[0]])
         else:
