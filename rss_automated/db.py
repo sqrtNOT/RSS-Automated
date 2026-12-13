@@ -431,8 +431,8 @@ FROM items i
 
 def list_items(db: Database, view: str, *, feed_id: int | None = None, folder_id: int | None = None,
                tag: str | None = None, search: str = "", media_kind: str = "", state: str = "",
-               limit: int = 300, offset: int = 0) -> list[dict[str, Any]]:
-    """Queries behind every list view in the GUI and `rssa list`."""
+               limit: int = 300, offset: int = 0, count_only: bool = False) -> Any:
+    """Queries behind every list view in the GUI and `rssa list` (count_only: just the number)."""
     where: list[str] = []
     params: list[Any] = []
     order = "coalesce(i.published_at, i.first_seen_at) DESC"
@@ -458,14 +458,18 @@ def list_items(db: Database, view: str, *, feed_id: int | None = None, folder_id
         where.append("i.id IN (SELECT s.item_id FROM item_sources s JOIN tags t ON t.feed_id = s.feed_id WHERE t.tag = ?)")
         params.append(tag)
     if search:
-        where.append("i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
-        params.append(_fts_query(search))
+        clause, args = search_clause(search)
+        where.append(clause)
+        params += args
     if media_kind:
         where.append("i.media_kind = ?")
         params.append(media_kind)
     if state:
         where.append("i.state = ?")
         params.append(state)
+    if count_only:
+        return db.scalar("SELECT count(*) FROM items i" + (" WHERE " + " AND ".join(where) if where else ""),
+                         tuple(params)) or 0
     sql = ITEM_LIST_SQL
     if where:
         sql += " WHERE " + " AND ".join(where)
@@ -474,7 +478,40 @@ def list_items(db: Database, view: str, *, feed_id: int | None = None, folder_id
     return db.query(sql, tuple(params))
 
 
-def _fts_query(text: str) -> str:
-    """Turn free text into a safe FTS5 prefix query."""
-    words = [w.replace('"', "") for w in text.split() if w.strip('"')]
-    return " ".join(f'"{w}"*' for w in words) or '""'
+def search_terms(text: str) -> list[str]:
+    return [w for w in (t.strip('"') for t in text.split()) if w]
+
+
+def _like(term: str) -> str:
+    return "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def search_clause(text: str, alias: str = "i") -> tuple[str, list[Any]]:
+    """Every word must appear somewhere in the item's text: title, description, link, or the name of
+    any channel it came from. Substring match, so "leaflit" also finds "@LeaflitAsari" in a link."""
+    parts, params = [], []
+    for term in search_terms(text):
+        pat = _like(term)
+        parts.append(
+            f"({alias}.title LIKE ? ESCAPE '\\' OR coalesce({alias}.description, '') LIKE ? ESCAPE '\\' "
+            f"OR {alias}.canonical_url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM item_sources ss "
+            f"JOIN feeds ff ON ff.id = ss.feed_id WHERE ss.item_id = {alias}.id AND "
+            f"(ff.title LIKE ? ESCAPE '\\' OR coalesce(ff.alt_name, '') LIKE ? ESCAPE '\\')))")
+        params += [pat] * 5
+    return (" AND ".join(parts) or "1"), params
+
+
+def search_matches(db: Database, text: str) -> dict[str, Any]:
+    """For the sidebar while searching: matching items per feed, and feeds whose own name matches."""
+    clause, params = search_clause(text)
+    feeds = {r["feed_id"]: r["n"] for r in db.query(
+        f"SELECT s.feed_id, count(DISTINCT i.id) AS n FROM items i JOIN item_sources s ON s.item_id = i.id "
+        f"WHERE {clause} GROUP BY s.feed_id", tuple(params))}
+    name_parts, name_params = [], []
+    for term in search_terms(text):
+        name_parts.append("(f.title LIKE ? ESCAPE '\\' OR coalesce(f.alt_name, '') LIKE ? ESCAPE '\\' "
+                          "OR f.url LIKE ? ESCAPE '\\')")
+        name_params += [_like(term)] * 3
+    named = {r["id"] for r in db.query(
+        f"SELECT f.id FROM feeds f WHERE {' AND '.join(name_parts) or '1'}", tuple(name_params))}
+    return {"feeds": feeds, "named": named}

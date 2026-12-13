@@ -82,6 +82,16 @@ class SidebarRow(Gtk.ListBoxRow):
             else:
                 self.set_tooltip_text(self._base_tooltip or None)
 
+    def set_match_count(self, n: int) -> None:
+        """While searching, the badge counts matches instead of unread items."""
+        self.badge.set_text(str(n))
+        self.badge.set_visible(n > 0)
+        if self.view[0] in ("feed", "folder", "tag"):
+            self.set_css_classes([c for c in self.get_css_classes() if c not in ("has-new", "no-new")]
+                                 + ["has-new" if n > 0 else "no-new"])
+            label = f"{n} match{'es' if n != 1 else ''}"
+            self.set_tooltip_text(f"{self._base_tooltip}\n{label}" if self._base_tooltip else label)
+
 
 class MainWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
@@ -96,6 +106,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.rows: dict[int, ItemRow] = {}
         self.sidebar_rows: dict[tuple[str, Any], SidebarRow] = {}
         self.search_text = ""
+        self._pre_search_view: tuple[str, Any] | None = None
+        self._sidebar_headers: dict[str, Gtk.ListBoxRow] = {}
         self.kind_filter = ""
         self.limit = PAGE_SIZE
         self._reload_pending = False
@@ -197,7 +209,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         self.search_bar = Gtk.SearchBar()
         sbox = Gtk.Box(spacing=6)
-        self.search_entry = Gtk.SearchEntry(placeholder_text="Search titles and descriptions", hexpand=True)
+        self.search_entry = Gtk.SearchEntry(placeholder_text="Search everything: titles, descriptions, links, channels", hexpand=True)
         self.search_entry.connect("search-changed", self._on_search)
         sbox.append(self.search_entry)
         self.kind_dropdown = Gtk.DropDown.new_from_strings(["All kinds", "Videos", "Shorts", "Live", "Upcoming", "Audio", "Articles"])
@@ -479,6 +491,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.sidebar.handler_block_by_func(self._on_sidebar_selected)
         clear_listbox(self.sidebar)
         self.sidebar_rows.clear()
+        self._sidebar_headers = {}
         for entry in plan:
             if entry[0] == "header":
                 self._add_header(entry[1])
@@ -508,6 +521,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _add_header(self, text: str) -> None:
         row = Gtk.ListBoxRow(selectable=False, activatable=False)
+        self._sidebar_headers[text] = row
         row.set_child(Gtk.Label(label=text, xalign=0, css_classes=["heading", "dim-label"], margin_top=12,
                                 margin_start=6, margin_bottom=2))
         self.sidebar.append(row)
@@ -529,6 +543,45 @@ class MainWindow(Adw.ApplicationWindow):
                 row.set_count(c["folders"].get(ident, 0))
             elif kind == "tag":
                 row.set_count(c["tags"].get(ident, 0))
+        self._apply_search_filter()
+
+    def _apply_search_filter(self) -> None:
+        """While searching, the sidebar shows only what matches: channels whose name matches or that
+        have a matching item, plus the folders and tags holding them. Badges count matches."""
+        text = self.search_text
+        if not text:
+            for row in [*self.sidebar_rows.values(), *self._sidebar_headers.values()]:
+                row.set_visible(True)
+            return
+        m = dbm.search_matches(self.db, text)
+        feeds = self.db.feeds()
+        shown = {f["id"] for f in feeds if f["id"] in m["feeds"] or f["id"] in m["named"]}
+        folder_n: dict[int, int] = {}
+        tag_n: dict[str, int] = {}
+        for f in feeds:
+            if f["id"] in shown:
+                n = m["feeds"].get(f["id"], 0)
+                if f["folder_id"] is not None:
+                    folder_n[f["folder_id"]] = folder_n.get(f["folder_id"], 0) + n
+                for t in f["tags"]:
+                    tag_n[t] = tag_n.get(t, 0) + n
+        for (kind, ident), row in self.sidebar_rows.items():
+            if kind == "feed":
+                row.set_visible(ident in shown)
+                row.set_match_count(m["feeds"].get(ident, 0))
+            elif kind == "folder":
+                row.set_visible(ident in folder_n)
+                row.set_match_count(folder_n.get(ident, 0))
+            elif kind == "tag":
+                row.set_visible(ident in tag_n)
+                row.set_match_count(tag_n.get(ident, 0))
+            else:  # smart views: how many matches each one holds
+                row.set_visible(True)
+                row.set_match_count(dbm.list_items(self.db, kind, search=text, count_only=True))
+        if "Feeds" in self._sidebar_headers:
+            self._sidebar_headers["Feeds"].set_visible(bool(shown))
+        if "Tags" in self._sidebar_headers:
+            self._sidebar_headers["Tags"].set_visible(bool(tag_n))
 
     def _on_sidebar_selected(self, _lb: Gtk.ListBox, row: SidebarRow | None) -> None:
         if row is not None and hasattr(row, "view"):
@@ -644,7 +697,11 @@ class MainWindow(Adw.ApplicationWindow):
             GLib.idle_add(lambda: self.list_scroller.get_vadjustment().set_value(scroll) and False)
         title = self.view_title()
         self.window_title.set_title(title)
-        self.window_title.set_subtitle(f"{len(items)}{'+' if len(items) >= self.limit else ''} items" if items else "")
+        count = f"{len(items)}{'+' if len(items) >= self.limit else ''}"
+        if self.search_text:
+            self.window_title.set_subtitle(f"{count} match{'es' if count != '1' else ''} for “{self.search_text}”")
+        else:
+            self.window_title.set_subtitle(f"{count} items" if items else "")
         self.content_page.set_title(title)
         if items:
             self.list_stack.set_visible_child_name("list")
@@ -693,8 +750,23 @@ class MainWindow(Adw.ApplicationWindow):
             self._read_timer = GLib.timeout_add(1500, mark)
 
     def _on_search(self, entry: Gtk.SearchEntry) -> None:
-        self.search_text = entry.get_text().strip()
+        text = entry.get_text().strip()
+        starting, ending = bool(text) and not self.search_text, not text and bool(self.search_text)
+        self.search_text = text
         self.limit = PAGE_SIZE
+        if starting:
+            # Search everything, not just the view you happened to be in.
+            self._pre_search_view = self.view
+            self._apply_search_filter()
+            self.select_view(("all", None))
+            return
+        self._apply_search_filter()
+        if ending:
+            back, self._pre_search_view = self._pre_search_view, None
+            self.update_counts()
+            if back and self.view == ("all", None):
+                self.select_view(back)
+                return
         self.reload_list(keep=False)
 
     def _on_kind(self, dd: Gtk.DropDown, *_: Any) -> None:

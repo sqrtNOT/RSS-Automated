@@ -72,6 +72,10 @@ The app runs yt-dlp with `--ignore-config`, so your personal yt-dlp config can't
 - **Failed**: gone for good (removed, region-locked, unsupported), or still failing after 3 retries (5 min, 30 min, 2 h). **Retry All** in the Failed view queues them all again.
 - **Pause between downloads from one site** (Preferences → Downloads, default 5 s) spaces out long queues.
 
+### Search
+
+Press Ctrl+F (or the magnifier) and type. Search covers everything the app knows: video titles, descriptions, links and channel names, across every view. The list shows all matching videos, and the sidebar narrows to the channels involved, with match counts. Searching a creator's name finds their own channel and every channel whose videos mention or link to them. Click a channel or a view such as Review to narrow the results; clear the search to go back to where you were.
+
 ### Download queue order
 
 Downloads run in queue order. Ones you start yourself go after your other manual downloads and ahead of automatic ones. In the Downloading view, drag a queued item by its handle to reorder it, or use the ⤒ ↑ ↓ ⤓ buttons in the detail pane (Alt+↑/↓ also work).
