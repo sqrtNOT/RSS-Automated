@@ -166,6 +166,30 @@ def cmd_set_policy(c: Client, a: argparse.Namespace) -> None:
     print(f"Feed {a.feed} is now {a.policy}")
 
 
+def cmd_show(c: Client, a: argparse.Namespace) -> None:
+    from . import feeds as feedsmod, policy as pol
+    feed = _read_db().feed(a.feed)
+    if not feed:
+        sys.exit(f"No feed {a.feed}")
+    name = feed["alt_name"] or feed["title"]
+    if not a.types:
+        print(f"{name} shows: {', '.join(sorted(pol.shown_types(feed['filters']))) or 'nothing'}")
+        return
+    if not feedsmod.youtube_channel_id(feed):
+        sys.exit("Showing or hiding videos, Shorts and live streams only works for YouTube channels")
+    filters = dict(feed["filters"])
+    types = [t.rstrip("s") if t != "all" else t for t in a.types]  # "shorts" -> "short"
+    if "all" in types:
+        filters.pop("show", None)
+    else:
+        bad = [t for t in types if t not in pol.CONTENT_TYPES]
+        if bad:
+            sys.exit(f"Unknown type(s): {', '.join(bad)}. Use video, short, live or all")
+        filters["show"] = sorted(set(types))
+    c.call("UpdateFeed", a.feed, json.dumps({"filters": filters}))
+    print(f"{name} now shows: {', '.join(sorted(pol.shown_types(filters))) or 'nothing'}")
+
+
 def cmd_remove(c: Client, a: argparse.Namespace) -> None:
     c.call("RemoveFeed", a.feed)
     print(f"Unsubscribed feed {a.feed}")
@@ -289,6 +313,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("feed", type=int)
     s.add_argument("policy", choices=dbm.POLICIES)
     s.set_defaults(func=cmd_set_policy)
+
+    s = sub.add_parser("show", help="YouTube channel: which uploads to show (video, short, live, or all)",
+                       description="`rssa show 12 video` hides Shorts and live streams from channel 12; "
+                                   "`rssa show 12 all` shows everything again; no types prints the current setting.")
+    s.add_argument("feed", type=int)
+    s.add_argument("types", nargs="*")
+    s.set_defaults(func=cmd_show)
 
     s = sub.add_parser("remove", help="unsubscribe")
     s.add_argument("feed", type=int)

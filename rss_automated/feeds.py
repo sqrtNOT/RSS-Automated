@@ -213,6 +213,27 @@ def youtube_uploads_playlist_url(feed: dict[str, Any]) -> str | None:
     return None
 
 
+# YouTube keeps one upload playlist per type, each with its own feed. They don't overlap,
+# and together they cover the channel's uploads, so they tell videos, Shorts and streams apart.
+TYPE_PLAYLIST_PREFIX = {"video": "UULF", "short": "UUSH", "live": "UULV"}
+
+
+def youtube_channel_id(feed: dict[str, Any]) -> str | None:
+    """The UC… id behind a channel feed or one of its upload-playlist feeds."""
+    source = feed.get("source_id") or ""
+    if feed.get("kind") == "youtube_channel" and CHANNEL_ID_RE.match(source):
+        return source
+    if feed.get("kind") == "youtube_playlist":
+        for prefix in ("UULF", "UUSH", "UULV", "UU"):
+            if source.startswith(prefix) and CHANNEL_ID_RE.match("UC" + source[len(prefix):]):
+                return "UC" + source[len(prefix):]
+    return None
+
+
+def youtube_type_feed(channel_id: str, content_type: str) -> str:
+    return youtube_playlist_feed(TYPE_PLAYLIST_PREFIX[content_type] + channel_id[2:])
+
+
 def parse_youtube_feed_url(url: str) -> tuple[str, str] | None:
     """('youtube_channel', UC…) / ('youtube_playlist', PL…) for a feeds/videos.xml URL."""
     parts = urlsplit(url)

@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from . import paths
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Item states (spec section 7)
 NEW = "new"
@@ -116,6 +116,8 @@ CREATE TABLE IF NOT EXISTS items (
     first_seen_at    REAL NOT NULL,
     priority         INTEGER NOT NULL DEFAULT 0,
     queue_pos        REAL,
+    content_type     TEXT,              -- YouTube upload type: video / short / live (NULL = unknown)
+    hidden           INTEGER NOT NULL DEFAULT 0,  -- its type is switched off in every feed it came from
     queued_at        REAL,
     next_attempt_at  REAL,
     attempts         INTEGER NOT NULL DEFAULT 0,
@@ -279,6 +281,12 @@ class Database:
                     "ORDER BY priority DESC, queued_at, id")]
                 self.conn.executemany("UPDATE items SET queue_pos = ? WHERE id = ?",
                                       [(i + 1, item_id) for i, item_id in enumerate(ids)])
+        if version < 3:
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(items)")}
+            if "content_type" not in cols:
+                self.conn.execute("ALTER TABLE items ADD COLUMN content_type TEXT")
+            if "hidden" not in cols:
+                self.conn.execute("ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
         with self.tx():
             if version < 1:
                 for p in DEFAULT_PROFILES:
@@ -393,13 +401,15 @@ class Database:
         out: dict[str, Any] = {s: 0 for s in ALL_STATES}
         for r in self.query("SELECT state, count(*) AS n FROM items GROUP BY state"):
             out[r["state"]] = r["n"]
-        out["unread"] = self.scalar("SELECT count(*) FROM items WHERE read = 0 AND state != 'dismissed'") or 0
-        out["all"] = self.scalar("SELECT count(*) FROM items") or 0
+        out["pending_review"] = self.scalar(
+            "SELECT count(*) FROM items WHERE state = 'pending_review' AND hidden = 0") or 0
+        out["unread"] = self.scalar("SELECT count(*) FROM items WHERE read = 0 AND state != 'dismissed' AND hidden = 0") or 0
+        out["all"] = self.scalar("SELECT count(*) FROM items WHERE hidden = 0") or 0
         out["feeds"] = {
             r["feed_id"]: r["n"]
             for r in self.query(
                 "SELECT s.feed_id, count(DISTINCT i.id) AS n FROM item_sources s JOIN items i ON i.id = s.item_id "
-                "WHERE i.read = 0 AND i.state != 'dismissed' GROUP BY s.feed_id"
+                "WHERE i.read = 0 AND i.state != 'dismissed' AND i.hidden = 0 GROUP BY s.feed_id"
             )
         }
         # Distinct items, so a video carried by two feeds in one folder counts once.
@@ -408,14 +418,15 @@ class Database:
             for r in self.query(
                 "SELECT f.folder_id, count(DISTINCT i.id) AS n FROM item_sources s JOIN items i ON i.id = s.item_id "
                 "JOIN feeds f ON f.id = s.feed_id WHERE f.folder_id IS NOT NULL AND i.read = 0 "
-                "AND i.state != 'dismissed' GROUP BY f.folder_id"
+                "AND i.state != 'dismissed' AND i.hidden = 0 GROUP BY f.folder_id"
             )
         }
         out["tags"] = {
             r["tag"]: r["n"]
             for r in self.query(
                 "SELECT t.tag, count(DISTINCT i.id) AS n FROM item_sources s JOIN items i ON i.id = s.item_id "
-                "JOIN tags t ON t.feed_id = s.feed_id WHERE i.read = 0 AND i.state != 'dismissed' GROUP BY t.tag"
+                "JOIN tags t ON t.feed_id = s.feed_id WHERE i.read = 0 AND i.state != 'dismissed' AND i.hidden = 0 "
+                "GROUP BY t.tag"
             )
         }
         return out
@@ -448,7 +459,10 @@ def list_items(db: Database, view: str, *, feed_id: int | None = None, folder_id
         order = "i.downloaded_at DESC"
     elif view == "failed":
         where.append("i.state IN ('failed', 'needs_auth')")
-    elif view == "feed" and feed_id is not None:
+    if view not in ("downloads", "downloaded", "failed"):
+        # Types you switched off for a channel stay out of sight; your downloads always show.
+        where.append("i.hidden = 0")
+    if view == "feed" and feed_id is not None:
         where.append("i.id IN (SELECT item_id FROM item_sources WHERE feed_id = ?)")
         params.append(feed_id)
     elif view == "folder" and folder_id is not None:
@@ -506,7 +520,7 @@ def search_matches(db: Database, text: str) -> dict[str, Any]:
     clause, params = search_clause(text)
     feeds = {r["feed_id"]: r["n"] for r in db.query(
         f"SELECT s.feed_id, count(DISTINCT i.id) AS n FROM items i JOIN item_sources s ON s.item_id = i.id "
-        f"WHERE {clause} GROUP BY s.feed_id", tuple(params))}
+        f"WHERE i.hidden = 0 AND {clause} GROUP BY s.feed_id", tuple(params))}
     name_parts, name_params = [], []
     for term in search_terms(text):
         name_parts.append("(f.title LIKE ? ESCAPE '\\' OR coalesce(f.alt_name, '') LIKE ? ESCAPE '\\' "
@@ -515,3 +529,34 @@ def search_matches(db: Database, text: str) -> dict[str, Any]:
     named = {r["id"] for r in db.query(
         f"SELECT f.id FROM feeds f WHERE {' AND '.join(name_parts) or '1'}", tuple(name_params))}
     return {"feeds": feeds, "named": named}
+
+
+# An item is hidden when its upload type is known and every feed it came from has that type
+# switched off (filters.show lists the types a feed shows; no list = everything).
+HIDDEN_EXPR = """
+CASE WHEN items.content_type IS NOT NULL
+      AND EXISTS (SELECT 1 FROM item_sources s WHERE s.item_id = items.id)
+      AND NOT EXISTS (
+        SELECT 1 FROM item_sources s JOIN feeds f ON f.id = s.feed_id
+         WHERE s.item_id = items.id
+           AND (json_type(f.filters_json, '$.show') IS NULL
+                OR EXISTS (SELECT 1 FROM json_each(f.filters_json, '$.show') j WHERE j.value = items.content_type)))
+     THEN 1 ELSE 0 END"""
+
+
+def recompute_hidden(c: Any, *, item_ids: list[int] | None = None, feed_id: int | None = None) -> list[int]:
+    """Refresh items.hidden; returns the ids whose value changed."""
+    if item_ids is not None:
+        if not item_ids:
+            return []
+        scope, params = f"id IN ({','.join('?' * len(item_ids))})", tuple(item_ids)
+    elif feed_id is not None:
+        scope, params = "id IN (SELECT item_id FROM item_sources WHERE feed_id = ?)", (feed_id,)
+    else:
+        scope, params = "1", ()
+    changed = [r["id"] for r in c.execute(
+        f"SELECT id FROM items WHERE {scope} AND hidden != ({HIDDEN_EXPR})", params).fetchall()]
+    if changed:
+        c.execute(f"UPDATE items SET hidden = ({HIDDEN_EXPR}) WHERE id IN ({','.join('?' * len(changed))})",
+                  tuple(changed))
+    return changed

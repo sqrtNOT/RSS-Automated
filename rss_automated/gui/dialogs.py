@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from .. import feeds, policy
 from ..config import format_duration, parse_duration
 from .widgets import ago
 
@@ -213,6 +214,21 @@ class FeedSettingsDialog(Adw.PreferencesDialog):
         general.add(g)
         del folders
 
+        # YouTube channels: hide whole kinds of upload (classified from YouTube's per-type feeds).
+        self.is_channel = feeds.youtube_channel_id(feed) is not None
+        self.type_rows: dict[str, Adw.SwitchRow] = {}
+        if self.is_channel:
+            shown = policy.shown_types(f)
+            tg = Adw.PreferencesGroup(
+                title="Show from this channel",
+                description="Switched-off types are hidden here and in Review, Unread and search, and never "
+                            "download. Turn one back on and its videos come back.")
+            for ctype, label in (("video", "Videos"), ("short", "Shorts"), ("live", "Live streams")):
+                row = switch(label, ctype in shown)
+                self.type_rows[ctype] = row
+                tg.add(row)
+            general.add(tg)
+
         p = Adw.PreferencesGroup(title="Downloads")
         self.policy_row = combo("When new items arrive", POLICY_LABELS, POLICY_NAMES.index(feed["policy"]))
         self.policy_row.set_subtitle(POLICY_HELP[feed["policy"]])
@@ -254,8 +270,10 @@ class FeedSettingsDialog(Adw.PreferencesDialog):
                             subtitle="0 = no limit. Length checks ask yt-dlp for metadata before downloading.")
         self.age_row = spin("Ignore entries older than (days)", f.get("max_age_days") or 0, 0, 3650, 1,
                             subtitle="0 = no limit")
-        for row in (self.shorts_row, self.live_row, self.live_mode_row, self.inc_row, self.exc_row, self.min_row,
-                    self.max_row, self.age_row):
+        rows = [self.live_mode_row, self.inc_row, self.exc_row, self.min_row, self.max_row, self.age_row]
+        if not self.is_channel:  # channels use the Show switches on the General page instead
+            rows = [self.shorts_row, self.live_row] + rows
+        for row in rows:
             fg.add(row)
         filters.add(fg)
         self.add(filters)
@@ -294,9 +312,18 @@ class FeedSettingsDialog(Adw.PreferencesDialog):
         if self.removed:
             return
         filters = dict(self.feed["filters"])
+        if self.is_channel:
+            show = [t for t, row in self.type_rows.items() if row.get_active()]
+            if len(show) == len(self.type_rows):
+                filters.pop("show", None)
+            else:
+                filters["show"] = show
+        else:
+            filters.update({
+                "shorts": "include" if self.shorts_row.get_active() else "exclude",
+                "live": "include" if self.live_row.get_active() else "exclude",
+            })
         filters.update({
-            "shorts": "include" if self.shorts_row.get_active() else "exclude",
-            "live": "include" if self.live_row.get_active() else "exclude",
             "live_mode": "record" if self.live_mode_row.get_selected() == 1 else "wait",
             "title_include": self.inc_row.get_text().strip(),
             "title_exclude": self.exc_row.get_text().strip(),
@@ -304,7 +331,7 @@ class FeedSettingsDialog(Adw.PreferencesDialog):
             "max_duration": int(self.max_row.get_value() * 60) or None,
             "max_age_days": int(self.age_row.get_value()) or None,
         })
-        filters = {k: v for k, v in filters.items() if v not in (None, "")}
+        filters = {k: v for k, v in filters.items() if v is not None and v != ""}
         opts = {
             "url": self.url_row.get_text().strip() or self.feed["url"],
             "alt_name": self.alt_row.get_text().strip() or None,

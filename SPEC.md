@@ -245,6 +245,11 @@ For each entry, compute a **canonical key** and upsert into `items` on it:
 ### 6.5 Backfill (optional, per feed)
 The feed only has the latest 15 entries. If a feed's `last_success_at` gap is longer than it can cover, the app offers a **"Check for missed videos"** action. It runs yt-dlp `--flat-playlist` on the channel's uploads list, takes entries newer than `last_success_at`, and puts them through the normal pipeline. You trigger it yourself or it runs when the gap is detected; it is never part of routine refresh.
 
+### 6.5b Upload types (YouTube channels)
+- `filters.show` lists the types a channel shows: `video`, `short`, `live` (absent = all).
+- Types come from YouTube's per-type upload playlists, each with its own RSS feed: `UULF` + id (videos), `UUSH` (Shorts), `UULV` (live streams). These are disjoint and cover the uploads; a 404 means the channel has none of that type. They're fetched on refresh only for channels with a type switched off, and when the switches change. `items.content_type` stores the result (NULL = unknown, shown).
+- `items.hidden` = the type is known and every feed carrying the item has it switched off. It's recomputed when types, switches or sources change. Hidden items are left out of Review, Unread, All Items, feed/folder/tag views, search and badge counts; Downloading, Downloaded and Failed still show them. New hidden items are stored as `new` and read, never queued. A hidden item reaching the queue is skipped unless the user started it, and yt-dlp's `live_status` labels unclassified streams before download.
+
 ### 6.6 Download manager
 - A user-ordered **queue** (`items.queue_pos`). An item you start by hand goes after your other manual items and ahead of automatic ones. You can drag to reorder, or move items up, down, to the top or to the end. Global concurrency defaults to **2**, plus a per-host cap of 1 and an optional pause between two downloads from the same host (`downloads.host_delay`, default 5 s).
 - Each job runs `yt-dlp` as a subprocess:

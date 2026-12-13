@@ -9,7 +9,9 @@ filters keys (all optional):
     min_duration    seconds
     max_duration    seconds
     max_age_days    int
+    show            list of "video" / "short" / "live" (YouTube channels; absent = all)
 A failing filter demotes an auto item to manual review; it never drops it.
+`show` is different: a type that is switched off is hidden from the feed and never downloaded.
 """
 
 from __future__ import annotations
@@ -77,8 +79,23 @@ def state_for_new_item(policy: str, filter_failure: str | None) -> str:
     return db.NEW
 
 
+CONTENT_TYPES = ("video", "short", "live")
+
+
+def shown_types(filters: dict[str, Any]) -> set[str]:
+    show = filters.get("show")
+    return set(CONTENT_TYPES) if show is None else set(show)
+
+
+def type_hidden(filters: dict[str, Any], content_type: str | None) -> bool:
+    return content_type is not None and content_type not in shown_types(filters)
+
+
 def validate_filters(filters: dict[str, Any]) -> list[str]:
     problems = []
+    show = filters.get("show")
+    if show is not None and (not isinstance(show, list) or any(t not in CONTENT_TYPES for t in show)):
+        problems.append("show must be a list of: " + ", ".join(CONTENT_TYPES))
     for key in ("title_include", "title_exclude"):
         if filters.get(key) and _regex(filters[key]) is None:
             problems.append(f"{key} is not a valid regular expression")

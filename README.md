@@ -72,6 +72,10 @@ The app runs yt-dlp with `--ignore-config`, so your personal yt-dlp config can't
 - **Failed**: gone for good (removed, region-locked, unsupported), or still failing after 3 retries (5 min, 30 min, 2 h). **Retry All** in the Failed view queues them all again.
 - **Pause between downloads from one site** (Preferences → Downloads, default 5 s) spaces out long queues.
 
+### Videos, Shorts and live streams
+
+Each YouTube channel's settings have **Show from this channel: Videos / Shorts / Live streams** switches. Switch a type off and that channel's uploads of that type are hidden from the channel, Review, Unread, All Items and search, and never download. Turn it back on and they come back. The app tells the types apart with YouTube's per-type upload feeds (`UULF…`, `UUSH…`, `UULV…`), which it reads on each refresh for channels with something switched off. Uploads older than those feeds reach stay visible, and a stream that slips through is still caught by yt-dlp's live check before downloading. A video stays visible if another channel you follow shows it. From the command line: `rssa show 12 video` (only videos), `rssa show 12 all`.
+
 ### Search
 
 Press Ctrl+F (or the magnifier) and type. Search covers everything the app knows: video titles, descriptions, links and channel names, across every view. The list shows all matching videos, and the sidebar narrows to the channels involved, with match counts. Searching a creator's name finds their own channel and every channel whose videos mention or link to them. Click a channel or a view such as Review to narrow the results; clear the search to go back to where you were.

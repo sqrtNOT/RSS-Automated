@@ -341,6 +341,10 @@ class DownloadManager:
         feed = sources[0] if sources else None
         filters = self.db.feed(feed["id"])["filters"] if feed else {}
         manual = item["priority"] >= MANUAL_PRIORITY
+        if item["hidden"] and not manual:
+            # Queued automatically before its type was switched off for this channel.
+            self._set(item_id, state=db.NEW, read=1, note="Not downloaded: this type is switched off for the channel")
+            return
         self._set(item_id, state=db.DOWNLOADING, error=None, note=None)
 
         # 1. Metadata probe: live status, duration filters, extractor alias.
@@ -359,6 +363,15 @@ class DownloadManager:
             kind = "video"
         self._set(item_id, duration_s=info.get("duration"), live_status=live, probed=1, media_kind=kind,
                   published_at=item["published_at"] or info.get("timestamp") or info.get("release_timestamp"))
+        if not item["content_type"] and live in ("is_live", "is_upcoming", "was_live", "post_live"):
+            # The feed said "video"; yt-dlp knows it's a stream. Respect the channel's Live switch.
+            with self.db.tx() as c:
+                c.execute("UPDATE items SET content_type = 'live' WHERE id = ?", (item_id,))
+                db.recompute_hidden(c, item_ids=[item_id])
+            if self.db.item(item_id)["hidden"] and not manual:
+                self._set(item_id, state=db.NEW, read=1,
+                          note="Not downloaded: live streams are switched off for this channel")
+                return
         if info.get("extractor_key") and info.get("id"):
             survivor = self.service.add_alias(item_id, info["extractor_key"], str(info["id"]))
             if survivor != item_id:

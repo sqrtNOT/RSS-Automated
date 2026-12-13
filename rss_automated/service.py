@@ -166,6 +166,7 @@ class Service:
             yt = feeds.parse_youtube_feed_url(cols["url"])
             cols["kind"], cols["source_id"] = yt if yt else ("generic", None)
             cols["etag"] = cols["last_modified"] = None
+        show_changed = "filters" in options and options["filters"].get("show") != feed["filters"].get("show")
         with self.db.tx() as c:
             if cols:
                 sets = ", ".join(f"{k} = ?" for k in cols)
@@ -179,11 +180,22 @@ class Service:
                 c.execute("UPDATE feeds SET next_fetch_at = ? WHERE id = ?",
                           (time.time() + self.interval_for({**feed, **cols}), feed_id))
         self.emit("feeds_changed", [feed_id])
+        if show_changed:
+            updated = self.db.feed(feed_id)
+            types = self.classify(updated) if updated and "show" in updated["filters"] else {}
+            if types:
+                self.apply_types(feed_id, types)
+            else:
+                with self.db.tx() as c:
+                    changed = db.recompute_hidden(c, feed_id=feed_id)
+                if changed:
+                    self.emit("items_changed", changed)
 
     def remove_feed(self, feed_id: int) -> None:
         """Unsubscribe. Items only this feed carried are removed unless they were downloaded
         (those stay so the dedup history and local files remain tracked)."""
         with self.db.tx() as c:
+            shared = [r["item_id"] for r in c.execute("SELECT item_id FROM item_sources WHERE feed_id = ?", (feed_id,))]
             orphans = [r["item_id"] for r in c.execute(
                 "SELECT s.item_id FROM item_sources s JOIN items i ON i.id = s.item_id WHERE s.feed_id = ? "
                 "AND i.state NOT IN ('downloaded', 'downloading', 'deleted_local') "
@@ -191,6 +203,8 @@ class Service:
                 (feed_id, feed_id)).fetchall()]
             c.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
             c.executemany("DELETE FROM items WHERE id = ?", [(i,) for i in orphans])
+            # Videos other channels also carry may be visible again (or newly hidden).
+            db.recompute_hidden(c, item_ids=[i for i in shared if i not in set(orphans)])
         self.emit("feeds_changed", [feed_id])
         self.emit("items_changed", orphans)
 
@@ -242,8 +256,11 @@ class Service:
                 stats["error"] = "not a valid feed"
                 self.emit("feeds_changed", [feed_id])
                 return stats
-            new_ids, counts = self.ingest(feed, parsed)
+            types = self.classify(feed) if "show" in feed["filters"] else {}
+            new_ids, counts = self.ingest(feed, parsed, types)
             stats.update(counts)
+            if types:
+                self.apply_types(feed_id, types)
             title = feed["title"]
             if (not title or title == feed["url"]) and parsed.title:
                 title = parsed.title
@@ -259,8 +276,10 @@ class Service:
             self.emit("items_changed", new_ids)
         return stats
 
-    def ingest(self, feed: dict[str, Any], parsed: feeds.ParsedFeed) -> tuple[list[int], dict[str, int]]:
-        """Upsert entries into items by canonical key (spec 6.3)."""
+    def ingest(self, feed: dict[str, Any], parsed: feeds.ParsedFeed,
+               types: dict[str, str] | None = None) -> tuple[list[int], dict[str, int]]:
+        """Upsert entries into items by canonical key (spec 6.3). types: YouTube id -> video/short/live."""
+        types = types or {}
         initial = not feed["initial_synced"]
         filters = feed["filters"]
         latest_n = int(feed.get("download_latest") or 0) if initial else 0
@@ -274,6 +293,8 @@ class Service:
                     continue
                 canon = canonicalize(entry.url, entry.yt_video_id)
                 kind = canon.media_kind if canon.media_kind else entry.media_kind
+                ctype = types.get(entry.yt_video_id or "") or ("short" if kind == "short" else None)
+                hidden_here = policy.type_hidden(filters, ctype)
                 src = c.execute("SELECT item_id FROM item_sources WHERE feed_id = ? AND entry_guid = ?",
                                 (feed["id"], entry.guid)).fetchone()
                 if src:
@@ -285,8 +306,10 @@ class Service:
                     # Same content seen through another feed or URL form: just record the source.
                     c.execute("INSERT OR IGNORE INTO item_sources (item_id, feed_id, entry_guid, raw_url, seen_at) "
                               "VALUES (?,?,?,?,?)", (row["id"], feed["id"], entry.guid, entry.url, now))
+                    if ctype and not row["content_type"]:
+                        c.execute("UPDATE items SET content_type = ? WHERE id = ?", (ctype, row["id"]))
                     if (feed["policy"] == "auto" and not initial and row["state"] in (db.PENDING_REVIEW, db.NEW)
-                            and not policy.check_feed_filters(row, filters)):
+                            and not hidden_here and not policy.check_feed_filters(row, filters)):
                         # Auto wins over manual (spec 6.3 rule 6).
                         c.execute("UPDATE items SET state = 'queued', queued_at = ?, note = NULL WHERE id = ?",
                                   (now, row["id"]))
@@ -302,18 +325,23 @@ class Service:
                     state = policy.state_for_new_item(feed["policy"], failure)
                     read = 0
                 note = f"Held for review: {failure}" if failure and feed["policy"] == "auto" and not initial else None
+                if hidden_here:
+                    # A type switched off for this channel: recorded (for dedup) but never queued or shown.
+                    state, read, note = db.NEW, 1, None
                 item_id = c.execute(
                     "INSERT INTO items (canonical_key, canonical_url, title, author, description, thumbnail_url, "
-                    "published_at, media_kind, state, read, first_seen_at, queued_at, note, profile_id) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "published_at, media_kind, state, read, first_seen_at, queued_at, note, profile_id, content_type) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (canon.key, canon.url, entry.title, entry.author, entry.description, entry.thumbnail,
                      entry.published, kind, state, read, now, now if state == db.QUEUED else None, note,
-                     feed.get("output_profile_id")),
+                     feed.get("output_profile_id"), ctype),
                 ).lastrowid
                 c.execute("INSERT INTO item_keys (key, item_id) VALUES (?, ?)", (canon.key, item_id))
                 c.execute("INSERT INTO item_sources (item_id, feed_id, entry_guid, raw_url, seen_at) VALUES (?,?,?,?,?)",
                           (item_id, feed["id"], entry.guid, entry.url, now))
                 changed.append(item_id)
+                if hidden_here:
+                    continue
                 if not initial:
                     counts["new"] += 1
                 if state == db.PENDING_REVIEW:
@@ -322,7 +350,40 @@ class Service:
                     counts["queued"] += 1
             if initial:
                 c.execute("UPDATE feeds SET initial_synced = 1 WHERE id = ?", (feed["id"],))
+            db.recompute_hidden(c, item_ids=changed)
         return changed, counts
+
+    # ======================================================== upload types
+    def classify(self, feed: dict[str, Any]) -> dict[str, str]:
+        """YouTube id -> video / short / live, from the channel's three per-type upload feeds.
+        A 404 means the channel has none of that type. Errors just leave items unclassified."""
+        channel = feeds.youtube_channel_id(feed)
+        if not channel:
+            return {}
+        out: dict[str, str] = {}
+        for ctype in policy.CONTENT_TYPES:
+            try:
+                res = self.fetch(feeds.youtube_type_feed(channel, ctype))
+            except feeds.FeedError:
+                continue
+            if res.status != 200:
+                continue
+            for e in feeds.parse(res.content, feed["url"]).entries:
+                if e.yt_video_id:
+                    out[e.yt_video_id] = ctype
+        return out
+
+    def apply_types(self, feed_id: int, types: dict[str, str]) -> list[int]:
+        """Label this feed's items with their upload type, then refresh what's hidden."""
+        with self.db.tx() as c:
+            c.executemany(
+                "UPDATE items SET content_type = ? WHERE canonical_key = ? AND coalesce(content_type, '') != ? "
+                "AND id IN (SELECT item_id FROM item_sources WHERE feed_id = ?)",
+                [(t, f"youtube:{vid}", t, feed_id) for vid, t in types.items()])
+            changed = db.recompute_hidden(c, feed_id=feed_id)
+        if changed:
+            self.emit("items_changed", changed)
+        return changed
 
     @staticmethod
     def _refresh_item_metadata(c: Any, item_id: int, entry: feeds.Entry, kind: str) -> None:
