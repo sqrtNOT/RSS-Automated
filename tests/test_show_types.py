@@ -95,3 +95,46 @@ def test_show_validation_and_channel_id():
     assert validate_filters({"show": ["podcast"]})
     assert feeds.youtube_channel_id({"kind": "youtube_playlist", "source_id": "UULF" + "a" * 22}) == "UC" + "a" * 22
     assert feeds.youtube_channel_id({"kind": "youtube_playlist", "source_id": "PLxyz"}) is None
+
+
+def test_every_channel_gets_types_for_new_uploads(service):
+    feed_id, url = subscribe(service, CH_A, [], policy="manual")  # nothing switched off
+    new_uploads(service, CH_A, url, feed_id)
+    assert [item(service, v)["content_type"] for v in (VIDEO[0], SHORT[0], LIVE[0])] == ["video", "short", "live"]
+    assert visible(service, "all", media_kind="live") == ["a stream"]
+    assert visible(service, "all", media_kind="video") == ["a video"]
+
+
+def test_type_feeds_are_not_refetched_every_refresh(service):
+    feed_id, url = subscribe(service, CH_A, [], policy="manual")
+    new_uploads(service, CH_A, url, feed_id)
+    type_urls = {feeds.youtube_type_feed(CH_A, t) for t in ("video", "short", "live")}
+    fetched = []
+    real = service.fetch
+    service.fetch = lambda u, *a: (fetched.append(u), real(u, *a))[1]
+    service.db.execute("UPDATE feeds SET etag = NULL")
+    service.refresh_feed(feed_id)  # same uploads, all labelled: no type requests
+    assert not type_urls & set(fetched)
+    # One upload the per-type feeds don't list: checked once, then not again within a day.
+    serve_types(service, CH_A)
+    service.db.execute("UPDATE items SET content_type = NULL WHERE canonical_key = ?", (f"youtube:{VIDEO[0]}",))
+    service.refresh_feed(feed_id)
+    assert type_urls <= set(fetched)
+    fetched.clear()
+    service.refresh_feed(feed_id)
+    assert not type_urls & set(fetched)
+
+
+def test_type_label():
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    from rss_automated.gui.widgets import type_label
+    yt = {"canonical_key": "youtube:x"}
+    assert type_label({**yt, "media_kind": "video", "content_type": "live"}) == "Livestream"
+    assert type_label({**yt, "media_kind": "video", "content_type": None}) == ""  # unknown: don't guess
+    assert type_label({**yt, "media_kind": "short", "content_type": None}) == "Short"
+    assert type_label({**yt, "media_kind": "upcoming", "content_type": "live"}) == "Upcoming"
+    assert type_label({"canonical_key": "url:x", "media_kind": "video"}) == "Video"
+    assert type_label({"canonical_key": "url:x", "media_kind": "audio"}) == "Audio"
+    assert type_label({"canonical_key": "url:x", "media_kind": "article"}) == ""

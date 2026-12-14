@@ -266,7 +266,7 @@ class Service:
                 stats["error"] = "not a valid feed"
                 self.emit("feeds_changed", [feed_id])
                 return stats
-            types = self.classify(feed) if "show" in feed["filters"] else {}
+            types = self.classify(feed) if self._wants_types(feed, parsed) else {}
             new_ids, counts = self.ingest(feed, parsed, types)
             stats.update(counts)
             if types:
@@ -382,6 +382,33 @@ class Service:
                 if e.yt_video_id:
                     out[e.yt_video_id] = ctype
         return out
+
+    TYPES_RECHECK_SECONDS = 24 * 3600
+
+    def _wants_types(self, feed: dict[str, Any], parsed: feeds.ParsedFeed) -> bool:
+        """Label uploads as video / short / live (three extra small requests). Always when a type is
+        switched off; otherwise when the feed has new uploads, and for items still unlabelled
+        (older than the per-type feeds reach) at most once a day."""
+        if not feeds.youtube_channel_id(feed):
+            return False
+        if "show" in feed["filters"]:
+            return True
+        keys = [f"youtube:{e.yt_video_id}" for e in parsed.entries if e.yt_video_id]
+        if not keys:
+            return False
+        rows = self.db.query(f"SELECT k.key, i.content_type FROM item_keys k JOIN items i ON i.id = k.item_id "
+                             f"WHERE k.key IN ({','.join('?' * len(keys))})", tuple(keys))
+        known = {r["key"]: r["content_type"] for r in rows}
+        if any(k not in known for k in keys):
+            return True
+        if all(known[k] for k in keys):
+            return False
+        meta_key = f"types_checked:{feed['id']}"
+        last = float(self.db.get_meta(meta_key) or 0)
+        if time.time() - last < self.TYPES_RECHECK_SECONDS:
+            return False
+        self.db.set_meta(meta_key, str(time.time()))
+        return True
 
     def apply_types(self, feed_id: int, types: dict[str, str]) -> list[int]:
         """Label this feed's items with their upload type, then refresh what's hidden."""

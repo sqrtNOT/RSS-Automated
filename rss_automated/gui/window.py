@@ -15,7 +15,7 @@ from .. import db as dbm
 from .. import paths
 from .dialogs import POLICY_LABELS, POLICY_NAMES, AddFeedDialog, FeedSettingsDialog, PreferencesDialog
 from .proxy import DaemonProxy
-from .widgets import KIND_LABELS, STATE_LABELS, ItemRow, SizedPicture, Thumbnails, ago, duration, linkify, size, until
+from .widgets import STATE_LABELS, ItemRow, SizedPicture, Thumbnails, ago, duration, linkify, size, type_label, until
 
 PAGE_SIZE = 300
 
@@ -816,7 +816,7 @@ class MainWindow(Adw.ApplicationWindow):
         box.append(title)
         sources = self.db.item_feeds(item["id"])
         meta = [", ".join((f["alt_name"] or f["title"]) for f in sources[:1]),
-                ago(item["published_at"]), duration(item["duration_s"]), KIND_LABELS.get(item["media_kind"], "")]
+                type_label(item), ago(item["published_at"]), duration(item["duration_s"])]
         box.append(Gtk.Label(label=" · ".join(m for m in meta if m), xalign=0, css_classes=["dim-label"], wrap=True))
 
         state_label, _cls = STATE_LABELS.get(item["state"], (item["state"], ""))

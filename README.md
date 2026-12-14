@@ -74,7 +74,7 @@ The app runs yt-dlp with `--ignore-config`, so your personal yt-dlp config can't
 
 ### Videos, Shorts and live streams
 
-Each YouTube channel's settings have **Show from this channel: Videos / Shorts / Live streams** switches. Switch a type off and that channel's uploads of that type are hidden from the channel, Review, All Items and search, and never download. Turn it back on and they come back. The app tells the types apart with YouTube's per-type upload feeds (`UULF…`, `UUSH…`, `UULV…`), which it reads on each refresh for channels with something switched off. Uploads older than those feeds reach stay visible, and a stream that slips through is still caught by yt-dlp's live check before downloading. A video stays visible if another channel you follow shows it. From the command line: `rssa show 12 video` (only videos), `rssa show 12 all`.
+Each YouTube channel's settings have **Show from this channel: Videos / Shorts / Live streams** switches. Switch a type off and that channel's uploads of that type are hidden from the channel, Review, All Items and search, and never download. Turn it back on and they come back. The app tells the types apart with YouTube's per-type upload feeds (`UULF…`, `UUSH…`, `UULV…`), which it reads whenever a channel has new uploads (and every refresh for channels with something switched off). The same types label each item in the list, e.g. *The PrimeTime · Livestream · 1h ago*, and drive the Video / Short / Live filter. Uploads older than those feeds reach stay visible, and a stream that slips through is still caught by yt-dlp's live check before downloading. A video stays visible if another channel you follow shows it. From the command line: `rssa show 12 video` (only videos), `rssa show 12 all`.
 
 ### Search
 

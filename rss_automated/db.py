@@ -472,7 +472,13 @@ def list_items(db: Database, view: str, *, feed_id: int | None = None, folder_id
         clause, args = search_clause(search)
         where.append(clause)
         params += args
-    if media_kind:
+    if media_kind in ("short", "live"):
+        # The upload type from YouTube's per-type feeds, or what the feed/yt-dlp said.
+        where.append("(i.content_type = ? OR i.media_kind = ?)")
+        params += [media_kind, media_kind]
+    elif media_kind == "video":
+        where.append("(i.content_type = 'video' OR (i.content_type IS NULL AND i.media_kind = 'video'))")
+    elif media_kind:
         where.append("i.media_kind = ?")
         params.append(media_kind)
     if state:

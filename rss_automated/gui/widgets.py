@@ -30,7 +30,24 @@ STATE_LABELS = {
     "deleted_local": ("File deleted", "dim"),
 }
 
-KIND_LABELS = {"short": "Short", "live": "Live", "upcoming": "Upcoming", "audio": "Audio", "article": "Article"}
+TYPE_LABELS = {"video": "Video", "short": "Short", "live": "Livestream"}
+
+
+def type_label(item: dict[str, Any]) -> str:
+    """What an item is, for the line under its title: Video / Short / Livestream / Upcoming / Audio."""
+    kind = item.get("media_kind") or ""
+    if kind == "upcoming":
+        return "Upcoming"
+    if kind == "live":  # live right now, per yt-dlp
+        return "Livestream"
+    if item.get("content_type") in TYPE_LABELS:
+        return TYPE_LABELS[item["content_type"]]
+    if kind == "short":
+        return "Short"
+    if kind == "video" and not (item.get("canonical_key") or "").startswith("youtube:"):
+        return "Video"
+    # A YouTube upload not classified yet could be any of the three: say nothing rather than guess.
+    return "Audio" if kind == "audio" else ""
 
 
 def ago(ts: float | None) -> str:
@@ -200,9 +217,7 @@ class ItemRow(Gtk.ListBoxRow):
         self.subtitle = Gtk.Label(xalign=0, css_classes=["dim-label", "caption"], ellipsize=Pango.EllipsizeMode.END)
         chips = Gtk.Box(spacing=6)
         self.state_chip = Gtk.Label(css_classes=["chip"])
-        self.kind_chip = Gtk.Label(css_classes=["chip", "dim"])
         chips.append(self.state_chip)
-        chips.append(self.kind_chip)
         self.progress = Gtk.ProgressBar(visible=False, show_text=False, valign=Gtk.Align.CENTER, hexpand=True)
         chips.append(self.progress)
         text.append(self.title)
@@ -225,7 +240,7 @@ class ItemRow(Gtk.ListBoxRow):
         self.item = item
         title = html.escape(item["title"] or item["canonical_url"])
         self.title.set_markup(title if item["read"] else f"<b>{title}</b>")
-        bits = [item.get("feed_name") or "", ago(item.get("published_at") or item.get("first_seen_at"))]
+        bits = [item.get("feed_name") or "", type_label(item), ago(item.get("published_at") or item.get("first_seen_at"))]
         if item.get("download_bytes") and item["state"] == "downloaded":
             bits.append(size(item["download_bytes"]))
         self.subtitle.set_text(" · ".join(b for b in bits if b))
@@ -233,9 +248,6 @@ class ItemRow(Gtk.ListBoxRow):
         self.state_chip.set_text(label)
         self.state_chip.set_visible(bool(label))
         self.state_chip.set_css_classes(["chip", cls] if cls else ["chip"])
-        kind = KIND_LABELS.get(item.get("media_kind") or "", "")
-        self.kind_chip.set_text(kind)
-        self.kind_chip.set_visible(bool(kind))
         d = duration(item.get("duration_s"))
         self.duration_label.set_text(d)
         self.duration_label.set_visible(bool(d))
