@@ -361,7 +361,7 @@ class DownloadManager:
             kind = "live"
         elif kind in ("upcoming", "live"):
             kind = "video"
-        self._set(item_id, duration_s=info.get("duration"), live_status=live, probed=1, media_kind=kind,
+        self._set(item_id, duration_s=info.get("duration") or item["duration_s"], live_status=live, probed=1, media_kind=kind,
                   published_at=item["published_at"] or info.get("timestamp") or info.get("release_timestamp"))
         if not item["content_type"] and live in ("is_live", "is_upcoming", "was_live", "post_live"):
             # The feed said "video"; yt-dlp knows it's a stream. Respect the channel's Live switch.
@@ -411,7 +411,8 @@ class DownloadManager:
                 self.service.ytdlp, item["canonical_url"], root=root, folder=folder, profile=profile,
                 temp_dir=temp, archive=paths.archive_file(),
                 rate_limit=self.config.get("downloads", "rate_limit") or "",
-                channel_folders=self.config.get("downloads", "channel_folders") is not False)
+                channel_folders=self.config.get("downloads", "channel_folders") is not False,
+                title=item["title"] if (info.get("extractor_key") or "").lower() == "generic" else None)
         except (YtDlpError, ValueError) as e:
             self._fail(item_id, str(e))
             return

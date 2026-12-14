@@ -41,6 +41,16 @@ class Service:
         self.ytdlp = ytdlp or YtDlp(config)
         self.emit: Emit = emit or (lambda kind, payload: None)
         self.fetch = fetcher or feeds.fetch
+        if not database.readonly:
+            self._reparse_after_parser_change()
+
+    def _reparse_after_parser_change(self) -> None:
+        """A newer parser may read more out of the same XML (images, hover text). Servers answer
+        304 Not Modified to a stored ETag, so forget those once to fetch and re-parse every feed."""
+        if self.db.get_meta("parser_version") == str(feeds.PARSER_VERSION):
+            return
+        self.db.execute("UPDATE feeds SET etag = NULL, last_modified = NULL")
+        self.db.set_meta("parser_version", str(feeds.PARSER_VERSION))
 
     # ================================================================ feeds
     def preview_feed(self, url: str) -> dict[str, Any]:
@@ -330,11 +340,11 @@ class Service:
                     state, read, note = db.NEW, 1, None
                 item_id = c.execute(
                     "INSERT INTO items (canonical_key, canonical_url, title, author, description, thumbnail_url, "
-                    "published_at, media_kind, state, read, first_seen_at, queued_at, note, profile_id, content_type) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "published_at, media_kind, state, read, first_seen_at, queued_at, note, profile_id, content_type, duration_s) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (canon.key, canon.url, entry.title, entry.author, entry.description, entry.thumbnail,
                      entry.published, kind, state, read, now, now if state == db.QUEUED else None, note,
-                     feed.get("output_profile_id"), ctype),
+                     feed.get("output_profile_id"), ctype, entry.duration),
                 ).lastrowid
                 c.execute("INSERT INTO item_keys (key, item_id) VALUES (?, ?)", (canon.key, item_id))
                 c.execute("INSERT INTO item_sources (item_id, feed_id, entry_guid, raw_url, seen_at) VALUES (?,?,?,?,?)",
@@ -388,15 +398,19 @@ class Service:
     @staticmethod
     def _refresh_item_metadata(c: Any, item_id: int, entry: feeds.Entry, kind: str) -> None:
         """Titles and thumbnails change; an upcoming premiere becomes a video once it has views."""
-        row = c.execute("SELECT title, media_kind, thumbnail_url, probed FROM items WHERE id = ?", (item_id,)).fetchone()
+        row = c.execute("SELECT title, media_kind, thumbnail_url, description, duration_s, probed FROM items WHERE id = ?",
+                        (item_id,)).fetchone()
         if not row:
             return
         new_kind = row["media_kind"]
         if row["media_kind"] == "upcoming" and kind == "video" and not row["probed"]:
             new_kind = "video"
-        if row["title"] != entry.title or new_kind != row["media_kind"] or (entry.thumbnail and not row["thumbnail_url"]):
-            c.execute("UPDATE items SET title = ?, media_kind = ?, thumbnail_url = coalesce(thumbnail_url, ?) WHERE id = ?",
-                      (entry.title or row["title"], new_kind, entry.thumbnail, item_id))
+        if (row["title"] != entry.title or new_kind != row["media_kind"] or (entry.thumbnail and not row["thumbnail_url"])
+                or (entry.description and not row["description"]) or (entry.duration and not row["duration_s"])):
+            c.execute("UPDATE items SET title = ?, media_kind = ?, thumbnail_url = coalesce(thumbnail_url, ?), "
+                      "description = coalesce(nullif(description, ''), ?), duration_s = coalesce(duration_s, ?) "
+                      "WHERE id = ?",
+                      (entry.title or row["title"], new_kind, entry.thumbnail, entry.description, entry.duration, item_id))
 
     def due_feeds(self, now: float | None = None) -> list[int]:
         return [r["id"] for r in self.db.query(

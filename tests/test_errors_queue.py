@@ -367,3 +367,12 @@ def test_delete_local_trashes_the_file_or_leaves_it_downloaded(service, tmp_path
     assert trashed == [str(f)]
     assert service.db.one("SELECT state FROM items")["state"] == "deleted_local"
     assert db.list_items(service.db, "downloaded") == []
+
+
+def test_feed_title_names_bare_file_downloads(service, tmp_path):
+    from rss_automated.ytdlp import build_download_argv
+    argv = build_download_argv(service.ytdlp, "https://cdn.example/NDQ_236_v1.mp3", root=tmp_path,
+                               folder="No Dumb Questions", profile=service.db.profiles()[0], temp_dir=tmp_path / "t",
+                               archive=None, title="236 -  Fast 16: 100% / done")
+    assert argv[argv.index("-o") + 1] == (
+        "No Dumb Questions/%(upload_date>%Y-%m-%d)s - 236 - Fast 16: 100%% _ done [%(id)s].%(ext)s")

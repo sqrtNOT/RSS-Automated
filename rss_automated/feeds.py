@@ -94,6 +94,7 @@ class Entry:
     yt_video_id: str | None = None
     views: int | None = None
     media_kind: str = "video"
+    duration: int | None = None
 
 
 @dataclass
@@ -117,12 +118,54 @@ def _is_video_host(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in VIDEO_HOSTS)
 
 
+# Bump when parse() extracts more from the same feed XML: stored ETags are then dropped once
+# so existing items get re-parsed instead of the server answering 304 Not Modified.
+PARSER_VERSION = 3
+
+IMG_TAG = re.compile(r"<img\b[^>]*>", re.I)
+
+
+def _attr(tag: str, name: str) -> str | None:
+    m = re.search(rf"""\b{name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
+    return None if m is None else html.unescape(next(g for g in m.groups() if g is not None))
+
+
+def _img_text(m: re.Match) -> str:
+    """An image keeps its hover text (title, else alt): for a comic that's often the punchline."""
+    text = _attr(m.group(0), "title") or _attr(m.group(0), "alt") or ""
+    return f"\n{text}\n" if text else ""
+
+
+def _duration(value: str | None) -> int | None:
+    """itunes:duration: seconds, MM:SS or HH:MM:SS."""
+    parts = (value or "").strip().split(":")
+    if not parts[0] or len(parts) > 3 or not all(p.strip().isdigit() for p in parts):
+        return None
+    seconds = 0
+    for p in parts:
+        seconds = seconds * 60 + int(p)
+    return seconds or None
+
+
+def _first_image(text: str | None, base_url: str) -> str | None:
+    for tag in IMG_TAG.findall(text or ""):
+        src = _attr(tag, "src")
+        if not src or src.startswith("data:"):
+            continue
+        if _attr(tag, "width") == "1" or _attr(tag, "height") == "1":
+            continue  # tracking pixel
+        return urljoin(base_url, src)
+    return None
+
+
 def _strip_html(text: str | None) -> str | None:
     if not text:
         return text
+    text = IMG_TAG.sub(lambda m: _img_text(m).replace("<", "&lt;"), text)
     text = re.sub(r"(?i)<br\s*/?>|</p>", "\n", text)
     text = re.sub(r"<[^>]+>", "", text)
-    return html.unescape(text).strip()
+    text = html.unescape(text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def parse(content: bytes, base_url: str = "") -> ParsedFeed:
@@ -172,6 +215,14 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
         elif e.get("image") and isinstance(e["image"], dict):
             thumb = e["image"].get("href")
         description = e.get("media_description") or e.get("summary") or None
+        if not thumb:
+            for l in e.get("links", []) or []:
+                if (l.get("type") or "").lower().startswith("image/") and l.get("href"):
+                    thumb = urljoin(base_url, l["href"])
+                    break
+        if not thumb:
+            html_parts = [c.get("value") for c in e.get("content", []) or []] + [description]
+            thumb = next((t for t in (_first_image(h, url) for h in html_parts) if t), None)
         if description and "<" in description:
             description = _strip_html(description)
         out.entries.append(Entry(
@@ -185,6 +236,7 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
             yt_video_id=yt_vid,
             views=views,
             media_kind=kind,
+            duration=_duration(e.get("itunes_duration")),
         ))
     return out
 

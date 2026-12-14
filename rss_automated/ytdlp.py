@@ -101,11 +101,11 @@ def check_output_template(template: str) -> None:
         raise ValueError("output template must stay inside the download folder")
 
 
-def safe_dirname(name: str) -> str:
-    """Folder name for a feed: no slashes, no leading dots, no yt-dlp template markers."""
+def safe_dirname(name: str, limit: int = 100) -> str:
+    """Folder or file name: no slashes, no leading dots, no yt-dlp template markers."""
     name = re.sub(r"[/\\\x00-\x1f]", "_", name).strip().lstrip(".")
-    name = name.replace("%", "%%")
-    return (name or "Unknown")[:100]
+    name = re.sub(r"\s{2,}", " ", name)[:limit].rstrip()
+    return (name or "Unknown").replace("%", "%%")
 
 
 class YtDlp:
@@ -298,7 +298,9 @@ class DownloadJob:
 
 def build_download_argv(ytdlp: YtDlp, url: str, *, root: Path, folder: str, profile: dict[str, Any],
                         temp_dir: Path, archive: Path | None, rate_limit: str = "",
-                        channel_folders: bool = True) -> list[str]:
+                        channel_folders: bool = True, title: str | None = None) -> list[str]:
+    """`title` replaces yt-dlp's own title in the file name: for a bare file link (a podcast
+    episode) yt-dlp only knows the file name, while the feed has the real title."""
     if not is_safe_media_url(url):
         raise YtDlpError(f"refusing non-http URL: {url!r}", PERMANENT)
     argv = ytdlp.base_argv()
@@ -320,6 +322,9 @@ def build_download_argv(ytdlp: YtDlp, url: str, *, root: Path, folder: str, prof
         # Everything straight into the library folder; the channel name moves into the filename.
         template = template.replace("{feed}/", "{feed} - ")
     template = template.replace("{feed}", safe_dirname(folder))
+    if title and title.strip():
+        literal = safe_dirname(title, 150)
+        template = re.sub(r"%\(title\)[-#0+ .\d]*[a-zA-Z]", lambda _m: literal, template)
     argv += ["-o", template]
     if profile.get("audio_only"):
         argv += ["-f", profile.get("format") or "ba/b", "-x", "--audio-format", profile.get("audio_format") or "opus"]

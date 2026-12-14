@@ -205,3 +205,39 @@ def test_search_and_views(service):
     hits = db.list_items(service.db, "all", search="linear")
     assert [h["title"] for h in hits] == ["Linear algebra"]
     assert hits[0]["feed_name"] == "Chan"
+
+
+def test_image_only_description_keeps_hover_text_and_thumbnail():
+    """xkcd-style posts: the whole description is one <img>, with the joke in its title attribute."""
+    rss = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>c</title><link>https://c.example/</link>
+    <item><title>Comic</title><link>https://c.example/1/</link><description>&lt;img src="/comics/one.png"
+    title="the &amp;quot;punchline&amp;quot;" alt="alt text" /&gt;</description><guid>1</guid></item>
+    <item><title>Pixel</title><link>https://c.example/2/</link><description>Words &lt;img src="https://t.example/p.gif"
+    width="1" height="1"&gt;</description><guid>2</guid></item></channel></rss>"""
+    comic, pixel = feeds.parse(rss, "https://c.example/rss.xml").entries
+    assert comic.description == 'the "punchline"'
+    assert comic.thumbnail == "https://c.example/comics/one.png"
+    assert pixel.description == "Words" and pixel.thumbnail is None
+
+
+def test_parser_change_drops_etags_once(service):
+    from rss_automated.service import Service
+    feed_id, url = subscribe(service, CH_A, [])
+    service.db.execute("UPDATE feeds SET etag = 'x'")
+    Service(service.db, service.config, fetcher=service.fetch)  # same parser version: kept
+    assert service.db.scalar("SELECT etag FROM feeds") == "x"
+    service.db.set_meta("parser_version", "1")
+    Service(service.db, service.config, fetcher=service.fetch)
+    assert service.db.scalar("SELECT etag FROM feeds") is None
+
+
+def test_podcast_enclosure_and_itunes_duration():
+    rss = b"""<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel><title>p</title><item><title>Ep 1</title><link>https://p.example/1</link>
+    <enclosure url="https://cdn.example/ep1.mp3" type="audio/mpeg" length="1"/><itunes:duration>01:05:38</itunes:duration>
+    <guid>1</guid></item><item><title>Ep 2</title><enclosure url="https://cdn.example/ep2.mp3" type="audio/mpeg"/>
+    <itunes:duration>3398</itunes:duration><guid>2</guid></item></channel></rss>"""
+    one, two = feeds.parse(rss).entries
+    assert (one.url, one.media_kind, one.duration) == ("https://cdn.example/ep1.mp3", "audio", 3938)
+    assert two.duration == 3398
+    assert feeds._duration("56:29") == 3389 and feeds._duration("n/a") is None
