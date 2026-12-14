@@ -252,7 +252,7 @@ class ItemRow(Gtk.ListBoxRow):
             retry = state in ("failed", "needs_auth")
             self.buttons.append(self._button("view-refresh-symbolic" if retry else "folder-download-symbolic",
                                              "Retry (d)" if retry else "Download (d)", "download"))
-        if state in ("pending_review", "new"):
+        if state in ("pending_review", "new", "failed", "needs_auth"):
             self.buttons.append(self._button("window-close-symbolic", "Dismiss (x)", "dismiss"))
         if state in ("queued", "downloading", "waiting"):
             self.buttons.append(self._button("process-stop-symbolic", "Cancel", "cancel"))

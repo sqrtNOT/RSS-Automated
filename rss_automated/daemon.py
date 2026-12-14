@@ -264,6 +264,9 @@ class Daemon:
         self.service.move_in_queue(item_id, before_id or None)
         self.downloads.wake()
 
+    def dbus_DismissAllFailed(self) -> int:
+        return self.service.dismiss_all_failed()
+
     def dbus_RetryAllFailed(self) -> int:
         n = self.service.retry_all_failed()
         self.downloads.wake()

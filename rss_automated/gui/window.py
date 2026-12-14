@@ -195,6 +195,10 @@ class MainWindow(Adw.ApplicationWindow):
                                         visible=False)
         self.retry_all_btn.connect("clicked", lambda *_: self.retry_all_failed())
         header.pack_end(self.retry_all_btn)
+        self.clear_failed_btn = Gtk.Button(label="Clear All", tooltip_text="Dismiss every failed download",
+                                           visible=False)
+        self.clear_failed_btn.connect("clicked", lambda *_: self.clear_all_failed())
+        header.pack_end(self.clear_failed_btn)
         content_view.add_top_bar(header)
 
         self.banner = Adw.Banner(title="The background service isn't running", button_label="Start")
@@ -533,6 +537,8 @@ class MainWindow(Adw.ApplicationWindow):
         c = self.db.counts()
         mapping = {"review": c["pending_review"],
                    "downloads": c["queued"] + c["downloading"] + c["waiting"], "failed": c["failed"] + c.get("needs_auth", 0)}
+        for b in (self.retry_all_btn, self.clear_failed_btn):
+            b.set_sensitive(mapping["failed"] > 0)
         for (kind, ident), row in self.sidebar_rows.items():
             if kind in mapping:
                 row.set_count(mapping[kind])
@@ -597,6 +603,7 @@ class MainWindow(Adw.ApplicationWindow):
                 self.sidebar.handler_unblock_by_func(self._on_sidebar_selected)
         self.pause_btn.set_visible(view[0] in ("downloads", "downloaded", "review"))
         self.retry_all_btn.set_visible(view[0] == "failed")
+        self.clear_failed_btn.set_visible(view[0] == "failed")
         self.reload_list(keep=False)
         self.split.set_show_content(True)
 
@@ -857,7 +864,7 @@ class MainWindow(Adw.ApplicationWindow):
                 menu.append_item(mi)
             dl.set_menu_model(menu)
             buttons.append(dl)
-        if st in ("pending_review", "new"):
+        if st in ("pending_review", "new", "failed", "needs_auth"):
             btn("Dismiss", "dismiss")
         if st == "dismissed":
             btn("Back to Review", "restore")
@@ -965,6 +972,15 @@ class MainWindow(Adw.ApplicationWindow):
         self.toast("Updating yt-dlp…")
         self.proxy.call("UpdateYtDlp", channel, on_result=lambda _o: (self.toast("yt-dlp updated; downloads resume"),
                                                                       self.refresh_status()))
+
+    def clear_all_failed(self) -> None:
+        n = self.db.counts().get("failed", 0) + self.db.counts().get("needs_auth", 0)
+        if not n:
+            return
+        self._confirm(f"Dismiss {n} failed download{'s' if n != 1 else ''}?",
+                      "They stay in All Items and their channel's list, where you can still download them.", "Dismiss All",
+                      lambda: self.proxy.call("DismissAllFailed", on_result=lambda k: self.toast(
+                          f"Dismissed {k} failed download{'s' if k != 1 else ''}")))
 
     def retry_all_failed(self) -> None:
         self.proxy.call("RetryAllFailed", on_result=lambda n: self.toast(f"Queued {n} download{'s' if n != 1 else ''} again"))

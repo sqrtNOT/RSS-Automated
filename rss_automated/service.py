@@ -476,7 +476,11 @@ class Service:
             elif action == "dismiss":
                 if item["state"] in (db.DOWNLOADING, db.DOWNLOADED):
                     continue
-                self.db.execute("UPDATE items SET state = 'dismissed', read = 1 WHERE id = ?", (item_id,))
+                self.db.execute("UPDATE items SET state = 'dismissed', read = 1, next_attempt_at = NULL "
+                                "WHERE id = ?", (item_id,))
+                if item["state"] in (db.FAILED, db.NEEDS_AUTH):
+                    # A transient failure keeps its partial download for the next retry; there won't be one.
+                    shutil.rmtree(paths.temp_download_dir() / f"item-{item_id}", ignore_errors=True)
             elif action == "restore":
                 if item["state"] == db.DISMISSED:
                     self.db.execute("UPDATE items SET state = 'pending_review' WHERE id = ?", (item_id,))
@@ -558,6 +562,11 @@ class Service:
     def retry_all_failed(self) -> int:
         ids = [r["id"] for r in self.db.query("SELECT id FROM items WHERE state IN ('failed', 'needs_auth') ORDER BY id")]
         self.set_items(ids, "retry", {"keep_priority": True})
+        return len(ids)
+
+    def dismiss_all_failed(self) -> int:
+        ids = [r["id"] for r in self.db.query("SELECT id FROM items WHERE state IN ('failed', 'needs_auth') ORDER BY id")]
+        self.set_items(ids, "dismiss")
         return len(ids)
 
     def requeue_needs_auth(self) -> int:

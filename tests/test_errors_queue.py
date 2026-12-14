@@ -376,3 +376,23 @@ def test_feed_title_names_bare_file_downloads(service, tmp_path):
                                archive=None, title="236 -  Fast 16: 100% / done")
     assert argv[argv.index("-o") + 1] == (
         "No Dumb Questions/%(upload_date>%Y-%m-%d)s - 236 - Fast 16: 100%% _ done [%(id)s].%(ext)s")
+
+
+def test_dismissing_failures(service):
+    from rss_automated import paths
+    subscribe(service, CH_A, [("vidvidvid01", "one"), ("vidvidvid02", "two"), ("vidvidvid03", "three")], policy="manual")
+    a, b, c = [r["id"] for r in service.db.query("SELECT id FROM items ORDER BY id")]
+    service.db.execute("UPDATE items SET state = 'failed', next_attempt_at = 1 WHERE id IN (?, ?)", (a, b))
+    service.db.execute("UPDATE items SET state = 'needs_auth' WHERE id = ?", (c,))
+    partial = paths.temp_download_dir() / f"item-{a}"
+    partial.mkdir(parents=True)
+    (partial / "x.part").write_text("x")
+
+    service.set_items([a], "dismiss")
+    assert service.db.item(a)["state"] == db.DISMISSED and service.db.item(a)["next_attempt_at"] is None
+    assert not partial.exists()
+    assert sorted(r["id"] for r in db.list_items(service.db, "failed")) == [b, c]
+    assert a in [r["id"] for r in db.list_items(service.db, "all")]
+
+    assert service.dismiss_all_failed() == 2
+    assert db.list_items(service.db, "failed") == []

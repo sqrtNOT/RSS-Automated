@@ -48,6 +48,7 @@ INTROSPECTION_XML = f"""
     </method>
     <method name="MoveInQueue"><arg type="x" name="item_id" direction="in"/><arg type="x" name="before_id" direction="in"/></method>
     <method name="RetryAllFailed"><arg type="x" name="count" direction="out"/></method>
+    <method name="DismissAllFailed"><arg type="x" name="count" direction="out"/></method>
     <method name="CheckYtDlp"><arg type="s" name="result" direction="out"/></method>
     <method name="UpdateYtDlp"><arg type="s" name="channel" direction="in"/><arg type="s" name="output" direction="out"/></method>
     <method name="SelfTest"><arg type="s" name="result" direction="out"/></method>
@@ -88,6 +89,7 @@ SIGNATURES = {
     "UpdateYtDlp": ("(s)", "(s)"),
     "MoveInQueue": ("(xx)", None),
     "RetryAllFailed": ("()", "(x)"),
+    "DismissAllFailed": ("()", "(x)"),
     "Quit": ("()", None),
 }
 

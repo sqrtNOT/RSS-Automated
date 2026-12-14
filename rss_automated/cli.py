@@ -94,11 +94,15 @@ def _item_action(action: str):
                 sys.exit(f"No profile named {a.profile!r}")
             args["profile_id"] = prof["id"]
         if getattr(a, "all_failed", False):
-            n = c.call("RetryAllFailed")
-            print(f"retry: {n} failed item(s) queued again")
+            if action == "dismiss":
+                n = c.call("DismissAllFailed")
+                print(f"dismiss: {n} failed item(s) cleared")
+            else:
+                n = c.call("RetryAllFailed")
+                print(f"retry: {n} failed item(s) queued again")
             return
         if not a.items:
-            sys.exit("Give item ids" + (" or --all-failed" if action == "retry" else ""))
+            sys.exit("Give item ids" + (" or --all-failed" if action in ("retry", "dismiss") else ""))
         c.call("SetItemState", a.items, action, json.dumps(args))
         print(f"{action}: {len(a.items)} item(s)")
     return run
@@ -271,14 +275,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_refresh)
 
     for name, action, helptext in [
-        ("download", "download", "download items now"), ("dismiss", "dismiss", "dismiss items from Review"),
+        ("download", "download", "download items now"), ("dismiss", "dismiss", "dismiss items from Review or Failed"),
         ("retry", "retry", "retry failed items"), ("read", "read", "mark read"), ("watched", "watched", "mark watched"),
         ("cancel", "cancel", "cancel downloads"), ("delete-local", "delete_local", "move downloaded files to the trash"),
     ]:
         s = sub.add_parser(name, help=helptext)
-        s.add_argument("items", nargs="*" if action == "retry" else "+", type=int)
-        if action == "retry":
-            s.add_argument("--all-failed", action="store_true", help="retry everything in Failed (and Needs sign-in)")
+        s.add_argument("items", nargs="*" if action in ("retry", "dismiss") else "+", type=int)
+        if action in ("retry", "dismiss"):
+            s.add_argument("--all-failed", action="store_true",
+                           help=f"{action} everything in Failed (and Needs sign-in)")
         if action == "download":
             s.add_argument("--profile")
         s.set_defaults(func=_item_action(action))

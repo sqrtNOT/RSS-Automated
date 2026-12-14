@@ -264,6 +264,7 @@ The feed only has the latest 15 entries. If a feed's `last_success_at` gap is lo
   - *permanent* (removed, geo-blocked, unsupported, missing ffmpeg) goes straight to `failed` with the yt-dlp message shown.
   - *transient* (anything else, including a single 403) gets up to 3 retries with backoff (5 min, 30 min, 2 h).
   - **Retry All** re-queues everything in Failed, `needs_auth` included.
+  - **Dismiss** (x) on a failed or `needs_auth` item, or **Clear All** (`DismissAllFailed`, `rssa dismiss --all-failed`), moves it to `dismissed` and removes its partial download.
 - Cancel kills the process group and deletes temporary files.
 - Optional global **bandwidth limit** (`--limit-rate`) and a **"pause downloads on metered connection"** setting (NetworkManager `Metered` property).
 - Disk guard: refuse to start a job if free space on the target is below a threshold (default 5 GB).

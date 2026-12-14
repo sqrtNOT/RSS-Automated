@@ -69,7 +69,7 @@ The app runs yt-dlp with `--ignore-config`, so your personal yt-dlp config can't
 
 - **🔒 Needs sign-in**: the video is age-restricted, members-only or private. Set **Preferences → yt-dlp → Cookies from browser** to a browser where you're signed in (e.g. `firefox`). Everything waiting for sign-in is then retried automatically.
 - **Site blocking**: on a bot check, a 429, or two 403s in a row, the app pauses that one site for 30 minutes, then 1 h, 2 h and so on, up to 12 h. Other sites keep downloading. Blocked videos keep their place in the queue and don't use up their retries. A banner shows when it'll try again; **Try Now** lifts the pause. The app also runs the yt-dlp self-test, because an outdated yt-dlp gets 403s that look like a block. If yt-dlp is the problem, the banner says to update it.
-- **Failed**: gone for good (removed, region-locked, unsupported), or still failing after 3 retries (5 min, 30 min, 2 h). **Retry All** in the Failed view queues them all again.
+- **Failed**: gone for good (removed, region-locked, unsupported), or still failing after 3 retries (5 min, 30 min, 2 h). **Retry All** in the Failed view queues them all again; **Dismiss** (x) clears one and **Clear All** clears the list (`rssa dismiss --all-failed`). Dismissed items stay in All Items and their channel.
 - **Pause between downloads from one site** (Preferences → Downloads, default 5 s) spaces out long queues.
 
 ### Videos, Shorts and live streams
