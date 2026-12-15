@@ -18,6 +18,7 @@ from .proxy import DaemonProxy
 from .widgets import STATE_LABELS, ItemRow, SizedPicture, Thumbnails, ago, duration, linkify, size, type_label, until
 
 PAGE_SIZE = 300
+SCROLLBAR_GUTTER = 12  # px between list content and the overlay scrollbar
 
 SMART_VIEWS = [
     ("review", "Review", "mail-unread-symbolic"),
@@ -158,7 +159,9 @@ class MainWindow(Adw.ApplicationWindow):
         side_header.pack_end(self.refresh_btn)
         side_view.add_top_bar(side_header)
 
-        self.sidebar = Gtk.ListBox(css_classes=["navigation-sidebar"], selection_mode=Gtk.SelectionMode.SINGLE)
+        # margin_end: overlay scrollbars sit on the content's edge; keep badges and buttons clear of them.
+        self.sidebar = Gtk.ListBox(css_classes=["navigation-sidebar"], selection_mode=Gtk.SelectionMode.SINGLE,
+                                   margin_end=SCROLLBAR_GUTTER)
         self.sidebar.connect("row-selected", self._on_sidebar_selected)
         click = Gtk.GestureClick(button=3)
         click.connect("pressed", self._on_sidebar_right_click)
@@ -225,7 +228,7 @@ class MainWindow(Adw.ApplicationWindow):
         content_view.add_top_bar(self.search_bar)
 
         self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.MULTIPLE, activate_on_single_click=False,
-                                css_classes=["item-list"])
+                                css_classes=["item-list"], margin_end=SCROLLBAR_GUTTER)
         self.list.connect("selected-rows-changed", self._on_selection)
         self.list.connect("row-activated", lambda _l, row: self._activate(row))
         drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)

@@ -47,3 +47,4 @@ row.source-row.no-new > box > label,
 row.source-row.no-new > box > image { opacity: 0.55; }
 row.source-row.no-new:selected > box > label,
 row.source-row.no-new:selected > box > image { opacity: 1; }
+
