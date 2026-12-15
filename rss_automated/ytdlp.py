@@ -298,7 +298,8 @@ class DownloadJob:
 
 def build_download_argv(ytdlp: YtDlp, url: str, *, root: Path, folder: str, profile: dict[str, Any],
                         temp_dir: Path, archive: Path | None, rate_limit: str = "",
-                        channel_folders: bool = True, title: str | None = None) -> list[str]:
+                        channel_folders: bool = True, title: str | None = None,
+                        live_from_start: bool = False) -> list[str]:
     """`title` replaces yt-dlp's own title in the file name: for a bare file link (a podcast
     episode) yt-dlp only knows the file name, while the feed has the real title."""
     if not is_safe_media_url(url):
@@ -326,6 +327,9 @@ def build_download_argv(ytdlp: YtDlp, url: str, *, root: Path, folder: str, prof
         literal = safe_dirname(title, 150)
         template = re.sub(r"%\(title\)[-#0+ .\d]*[a-zA-Z]", lambda _m: literal, template)
     argv += ["-o", template]
+    if live_from_start:
+        # Record a stream that's live now from its beginning, not from the moment we join.
+        argv.append("--live-from-start")
     if profile.get("audio_only"):
         argv += ["-f", profile.get("format") or "ba/b", "-x", "--audio-format", profile.get("audio_format") or "opus"]
     else:

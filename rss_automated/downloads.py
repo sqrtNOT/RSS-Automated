@@ -29,6 +29,19 @@ log = logging.getLogger(__name__)
 RETRY_DELAYS = [5 * 60, 30 * 60, 2 * 3600]
 MANUAL_PRIORITY = 10  # user-started downloads skip filters and jump the queue
 LIVE_RECHECK = 30 * 60
+
+
+def live_wait_note(live: str, started: float | None, now: float | None = None) -> str:
+    """Why a stream is waiting, in words: shown under the item's status."""
+    if live == "post_live":
+        return "The stream has ended. Waiting for YouTube to finish processing the recording, then it downloads."
+    since = ""
+    if started:
+        t, today = time.localtime(started), time.localtime(now or time.time())
+        fmt = "%H:%M" if t[:3] == today[:3] else "%a %H:%M"
+        since = f" (since {time.strftime(fmt, t)})"
+    return (f"Live now{since}. It downloads by itself once the stream ends and YouTube posts the recording, "
+            "or press Record Now to record it from the start.")
 PREMIERE_GRACE = 10 * 60
 BLOCK_BASE = 30 * 60
 BLOCK_MAX = 12 * 3600
@@ -386,9 +399,10 @@ class DownloadManager:
             when = (info.get("release_timestamp") or time.time() + 3600) + PREMIERE_GRACE
             self._set(item_id, state=db.WAITING, next_attempt_at=when, note="Waiting for the premiere or stream to start")
             return
-        if (live == "is_live" and live_mode != "record") or live == "post_live":
+        record = live == "is_live" and (live_mode == "record" or bool(item["live_record"]))
+        if (live == "is_live" and not record) or live == "post_live":
             self._set(item_id, state=db.WAITING, next_attempt_at=time.time() + LIVE_RECHECK,
-                      note="Live now; waiting for the recording" if live == "is_live" else "Waiting for YouTube to process the stream")
+                      note=live_wait_note(live, info.get("release_timestamp") or info.get("timestamp")))
             return
         if not manual:
             failure = policy.check_probe_filters(info, filters)
@@ -412,7 +426,8 @@ class DownloadManager:
                 temp_dir=temp, archive=paths.archive_file(),
                 rate_limit=self.config.get("downloads", "rate_limit") or "",
                 channel_folders=self.config.get("downloads", "channel_folders") is not False,
-                title=item["title"] if (info.get("extractor_key") or "").lower() == "generic" else None)
+                title=item["title"] if (info.get("extractor_key") or "").lower() == "generic" else None,
+                live_from_start=record)
         except (YtDlpError, ValueError) as e:
             self._fail(item_id, str(e))
             return

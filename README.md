@@ -50,7 +50,7 @@ git clone https://github.com/sqrtNOT/RSS-Automated.git && cd RSS-Automated
   - **Check for Missed Videos**
 
   YouTube feeds only list the latest 15 uploads. If you were offline for a long time, Check for Missed Videos pages through the channel with yt-dlp.
-- **Live streams and premieres** are checked with yt-dlp before downloading. By default the app waits for the finished recording; a feed can be set to record while live.
+- **Live streams and premieres** are checked with yt-dlp before downloading. By default a stream that's live waits in Downloading (rechecked every 30 minutes) and downloads once it ends and YouTube posts the recording. **Record Now** on a waiting stream (`rssa record ID`), or *Record while live* in a channel's settings, records it while live, from the start of the stream (`--live-from-start`).
 - **Preferences:**
   - download folder
   - parallel downloads, speed limit, pausing on metered connections, minimum free space

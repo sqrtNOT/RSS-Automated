@@ -477,7 +477,9 @@ class Service:
 
     # =========================================================== item actions
     def set_items(self, item_ids: list[int], action: str, args: dict[str, Any] | None = None) -> list[int]:
-        """download, retry, dismiss, read, unread, watched, unwatched, delete_local, restore."""
+        """download, record, retry, dismiss, read, unread, watched, unwatched, delete_local, restore.
+        record = download, and if it's a stream that's live now, record it from the start instead of
+        waiting for the recording."""
         args = args or {}
         changed: list[int] = []
         now = time.time()
@@ -485,7 +487,7 @@ class Service:
             item = self.db.item(item_id)
             if not item:
                 continue
-            if action in ("download", "retry"):
+            if action in ("download", "retry", "record"):
                 if item["state"] == db.DOWNLOADING:
                     continue
                 if item["state"] == db.DOWNLOADED and item["local_path"] and Path(item["local_path"]).exists() \
@@ -496,8 +498,9 @@ class Service:
                 priority = item["priority"] if args.get("keep_priority") else int(args.get("priority", 10))
                 self.db.execute(
                     "UPDATE items SET state = 'queued', priority = ?, queued_at = ?, attempts = 0, next_attempt_at = NULL, "
-                    "error = NULL, note = NULL, profile_id = coalesce(?, profile_id), read = 1 WHERE id = ?",
-                    (priority, now, args.get("profile_id"), item_id))
+                    "error = NULL, note = NULL, profile_id = coalesce(?, profile_id), read = 1, live_record = ? "
+                    "WHERE id = ?",
+                    (priority, now, args.get("profile_id"), int(action == "record"), item_id))
                 if priority >= 10 and not args.get("keep_priority") and item["state"] != db.QUEUED:
                     self.place_manual(item_id)
             elif action == "dismiss":

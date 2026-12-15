@@ -396,3 +396,47 @@ def test_dismissing_failures(service):
 
     assert service.dismiss_all_failed() == 2
     assert db.list_items(service.db, "failed") == []
+
+
+def test_live_stream_waits_unless_record_now(service, monkeypatch):
+    from rss_automated import downloads as dl_mod
+    subscribe(service, CH_A, [("livelivel01", "a stream")], policy="manual")
+    item_id = service.db.one("SELECT id FROM items")["id"]
+    started = time.time() - 7200
+    monkeypatch.setattr(service.ytdlp, "probe", lambda url: {
+        "live_status": "is_live", "release_timestamp": started, "extractor_key": "Youtube", "id": "livelivel01"})
+    seen = {}
+
+    def fake_argv(*a, **kw):
+        seen.update(kw)
+        raise ValueError("stop before running yt-dlp")
+    monkeypatch.setattr(dl_mod, "build_download_argv", fake_argv)
+    manager = DownloadManager(service)
+
+    service.set_items([item_id], "download")
+    manager._process(item_id)
+    it = service.db.item(item_id)
+    assert it["state"] == db.WAITING and not seen
+    assert it["note"].startswith("Live now (since ") and "Record Now" in it["note"]
+
+    service.set_items([item_id], "record")
+    assert service.db.item(item_id)["state"] == db.QUEUED and service.db.item(item_id)["live_record"] == 1
+    manager._process(item_id)
+    assert seen["live_from_start"] is True
+
+    service.set_items([item_id], "download")  # a plain Download again goes back to waiting
+    assert service.db.item(item_id)["live_record"] == 0
+
+
+def test_live_wait_note_wording():
+    from rss_automated.downloads import live_wait_note
+    assert live_wait_note("post_live", None).startswith("The stream has ended")
+    assert live_wait_note("is_live", None).startswith("Live now. ")
+
+
+def test_live_from_start_flag(service, tmp_path):
+    from rss_automated.ytdlp import build_download_argv
+    kw = dict(root=tmp_path, folder="C", profile=service.db.profiles()[0], temp_dir=tmp_path / "t", archive=None)
+    url = "https://www.youtube.com/watch?v=livelivel01"
+    assert "--live-from-start" in build_download_argv(service.ytdlp, url, live_from_start=True, **kw)
+    assert "--live-from-start" not in build_download_argv(service.ytdlp, url, **kw)

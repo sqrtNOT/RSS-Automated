@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from . import paths
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Item states (spec section 7)
 NEW = "new"
@@ -123,7 +123,8 @@ CREATE TABLE IF NOT EXISTS items (
     attempts         INTEGER NOT NULL DEFAULT 0,
     profile_id       INTEGER REFERENCES output_profiles(id) ON DELETE SET NULL,
     probed           INTEGER NOT NULL DEFAULT 0,
-    live_status      TEXT
+    live_status      TEXT,
+    live_record      INTEGER NOT NULL DEFAULT 0  -- Record Now: record this stream while it's live
 );
 CREATE INDEX IF NOT EXISTS items_state ON items(state);
 CREATE INDEX IF NOT EXISTS items_published ON items(published_at);
@@ -287,6 +288,10 @@ class Database:
                 self.conn.execute("ALTER TABLE items ADD COLUMN content_type TEXT")
             if "hidden" not in cols:
                 self.conn.execute("ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+        if version < 4:
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(items)")}
+            if "live_record" not in cols:
+                self.conn.execute("ALTER TABLE items ADD COLUMN live_record INTEGER NOT NULL DEFAULT 0")
         with self.tx():
             if version < 1:
                 for p in DEFAULT_PROFILES:

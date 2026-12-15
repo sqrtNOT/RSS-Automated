@@ -275,7 +275,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_refresh)
 
     for name, action, helptext in [
-        ("download", "download", "download items now"), ("dismiss", "dismiss", "dismiss items from Review or Failed"),
+        ("download", "download", "download items now"),
+        ("record", "record", "record live streams now, from the start, instead of waiting for the recording"), ("dismiss", "dismiss", "dismiss items from Review or Failed"),
         ("retry", "retry", "retry failed items"), ("read", "read", "mark read"), ("watched", "watched", "mark watched"),
         ("cancel", "cancel", "cancel downloads"), ("delete-local", "delete_local", "move downloaded files to the trash"),
     ]:

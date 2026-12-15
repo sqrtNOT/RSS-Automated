@@ -868,6 +868,8 @@ class MainWindow(Adw.ApplicationWindow):
             btn("Dismiss", "dismiss")
         if st == "dismissed":
             btn("Back to Review", "restore")
+        if st == "waiting" and item.get("live_status") == "is_live":
+            btn("Record Now", "record", "suggested-action")
         if st in ("queued", "downloading", "waiting"):
             btn("Cancel", "cancel", "destructive-action")
         if st == "queued":

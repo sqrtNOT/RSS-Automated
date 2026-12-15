@@ -266,6 +266,8 @@ class ItemRow(Gtk.ListBoxRow):
                                              "Retry (d)" if retry else "Download (d)", "download"))
         if state in ("pending_review", "new", "failed", "needs_auth"):
             self.buttons.append(self._button("window-close-symbolic", "Dismiss (x)", "dismiss"))
+        if state == "waiting" and item.get("live_status") == "is_live":
+            self.buttons.append(self._button("media-record-symbolic", "Record Now, from the start", "record"))
         if state in ("queued", "downloading", "waiting"):
             self.buttons.append(self._button("process-stop-symbolic", "Cancel", "cancel"))
         if state == "downloaded" and item.get("local_path"):
