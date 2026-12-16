@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import shutil
 import subprocess
 import time
@@ -443,15 +444,20 @@ class Service:
                         (item_id,)).fetchone()
         if not row:
             return
+        # Stored before entities were decoded (e.g. "&#8220;"): take the feed's decoded text.
+        stale_desc = bool(entry.description and row["description"] and re.search(r"&#?\w+;", row["description"])
+                          and not re.search(r"&#?\w+;", entry.description))
         new_kind = row["media_kind"]
         if row["media_kind"] == "upcoming" and kind == "video" and not row["probed"]:
             new_kind = "video"
         if (row["title"] != entry.title or new_kind != row["media_kind"] or (entry.thumbnail and not row["thumbnail_url"])
-                or (entry.description and not row["description"]) or (entry.duration and not row["duration_s"])):
+                or (entry.description and not row["description"]) or (entry.duration and not row["duration_s"])
+                or stale_desc):
             c.execute("UPDATE items SET title = ?, media_kind = ?, thumbnail_url = coalesce(thumbnail_url, ?), "
-                      "description = coalesce(nullif(description, ''), ?), duration_s = coalesce(duration_s, ?) "
-                      "WHERE id = ?",
-                      (entry.title or row["title"], new_kind, entry.thumbnail, entry.description, entry.duration, item_id))
+                      "description = CASE WHEN ? THEN ? ELSE coalesce(nullif(description, ''), ?) END, "
+                      "duration_s = coalesce(duration_s, ?) WHERE id = ?",
+                      (entry.title or row["title"], new_kind, entry.thumbnail, int(stale_desc), entry.description,
+                       entry.description, entry.duration, item_id))
 
     def due_feeds(self, now: float | None = None) -> list[int]:
         return [r["id"] for r in self.db.query(

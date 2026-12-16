@@ -121,7 +121,7 @@ def _is_video_host(url: str) -> bool:
 
 # Bump when parse() extracts more from the same feed XML: stored ETags are then dropped once
 # so existing items get re-parsed instead of the server answering 304 Not Modified.
-PARSER_VERSION = 4
+PARSER_VERSION = 5
 
 IMG_TAG = re.compile(r"<img\b[^>]*>", re.I)
 
@@ -226,6 +226,8 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
             thumb = next((t for t in (_first_image(h, url) for h in html_parts) if t), None)
         if description and "<" in description:
             description = _strip_html(description)
+        elif description and "&" in description:
+            description = html.unescape(description).strip()  # entities without tags (Substack CDATA)
         out.entries.append(Entry(
             guid=e.get("id") or e.get("guid") or url,
             url=url,

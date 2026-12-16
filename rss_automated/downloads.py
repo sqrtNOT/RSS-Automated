@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import threading
 import time
@@ -29,6 +30,13 @@ log = logging.getLogger(__name__)
 RETRY_DELAYS = [5 * 60, 30 * 60, 2 * 3600]
 MANUAL_PRIORITY = 10  # user-started downloads skip filters and jump the queue
 LIVE_RECHECK = 30 * 60
+
+
+def short_id(url: str) -> str:
+    """Last path segment without extension: 'NDQ_237_v4_1', or a Substack post's slug."""
+    from urllib.parse import urlsplit
+    name = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+    return re.sub(r"\.[A-Za-z0-9]{2,5}$", "", name)[:40]
 
 
 def live_wait_note(live: str, started: float | None, now: float | None = None) -> str:
@@ -432,6 +440,7 @@ class DownloadManager:
                 return
 
         # 2. Download.
+        generic = (info.get("extractor_key") or "").lower() == "generic"
         profile = (self.db.profile(item["profile_id"]) or (self.db.profile(feed["output_profile_id"]) if feed else None)
                    or self.db.profile_by_name(self.config.get("downloads", "default_profile"))
                    or self.db.profiles()[0])
@@ -447,7 +456,9 @@ class DownloadManager:
                 temp_dir=temp, archive=paths.archive_file(),
                 rate_limit=self.config.get("downloads", "rate_limit") or "",
                 channel_folders=self.config.get("downloads", "channel_folders") is not False,
-                title=item["title"] if (info.get("extractor_key") or "").lower() == "generic" else None,
+                title=item["title"] if generic else None,
+                file_id=short_id(item["canonical_url"]) if generic else None,
+                published=item["published_at"] if generic else None,
                 live_from_start=record)
         except (YtDlpError, ValueError) as e:
             self._fail(item_id, str(e))

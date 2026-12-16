@@ -1,5 +1,7 @@
 """Substack podcast posts that also have a video download the video."""
 
+import time
+
 from rss_automated import db, substack
 from rss_automated.downloads import DownloadManager
 
@@ -71,3 +73,23 @@ def test_text_posts_on_an_auto_feed_are_not_queued(service, monkeypatch):
     service.refresh_feed(feed_id)
     essay = next(r for r in db.list_items(service.db, "feed", feed_id=feed_id) if r["title"] == "Essay")
     assert essay["state"] == db.NEW and essay["read"] == 0 and essay["media_kind"] == "article"
+
+
+def test_bare_link_downloads_get_a_short_file_id(service, tmp_path):
+    from rss_automated.downloads import short_id
+    from rss_automated.ytdlp import build_download_argv
+    assert short_id("https://pod.substack.com/p/bare-minimum-or-prince-treatment") == "bare-minimum-or-prince-treatment"
+    assert short_id("https://traffic.libsyn.com/secure/nodumbqs/NDQ_237_v4_1.mp3?dest-id=465911") == "NDQ_237_v4_1"
+    argv = build_download_argv(service.ytdlp, "https://pod.substack.com/api/v1/video/upload/x/src?type=hls",
+                               root=tmp_path, folder="Pod", profile=service.db.profiles()[0], temp_dir=tmp_path / "t",
+                               archive=None, title="Episode", file_id=short_id("https://pod.substack.com/p/ep-one"),
+                               published=time.mktime((2026, 12, 9, 12, 0, 0, 0, 0, -1)))
+    assert argv[argv.index("-o") + 1] == "Pod/2026-12-09 - Episode [ep-one].%(ext)s"
+
+
+def test_entities_without_tags_are_decoded():
+    from rss_automated import feeds
+    rss = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>p</title><item><title>t</title>
+    <link>https://p.example/1</link><guid>1</guid><description><![CDATA[a &#8220;quoted&#8221; word]]></description>
+    </item></channel></rss>"""
+    assert feeds.parse(rss).entries[0].description == "a “quoted” word"

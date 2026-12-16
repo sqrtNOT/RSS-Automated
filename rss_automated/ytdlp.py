@@ -12,6 +12,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -332,7 +333,8 @@ class DownloadJob:
 def build_download_argv(ytdlp: YtDlp, url: str, *, root: Path, folder: str, profile: dict[str, Any],
                         temp_dir: Path, archive: Path | None, rate_limit: str = "",
                         channel_folders: bool = True, title: str | None = None,
-                        live_from_start: bool = False) -> list[str]:
+                        live_from_start: bool = False, file_id: str | None = None,
+                        published: float | None = None) -> list[str]:
     """`title` replaces yt-dlp's own title in the file name: for a bare file link (a podcast
     episode) yt-dlp only knows the file name, while the feed has the real title."""
     if not is_safe_media_url(url):
@@ -359,6 +361,15 @@ def build_download_argv(ytdlp: YtDlp, url: str, *, root: Path, folder: str, prof
     if title and title.strip():
         literal = safe_dirname(title, 150)
         template = re.sub(r"%\(title\)[-#0+ .\d]*[a-zA-Z]", lambda _m: literal, template)
+    if published:
+        # A bare link has no upload_date (the file name would say "NA"): use the feed's date.
+        day = time.strftime("%Y-%m-%d", time.localtime(published))
+        template = re.sub(r"%\(upload_date(>[^)]*)?\)[-#0+ .\d]*[a-zA-Z]", lambda _m: day, template)
+    if file_id and file_id.strip():
+        # A bare link's yt-dlp id is its file name, query string and all (a signed stream URL's token
+        # can be hundreds of characters): use a short id from the item instead.
+        literal_id = safe_dirname(file_id, 40)
+        template = re.sub(r"%\(id\)[-#0+ .\d]*[a-zA-Z]", lambda _m: literal_id, template)
     argv += ["-o", template]
     if live_from_start:
         # Record a stream that's live now from its beginning, not from the moment we join.
