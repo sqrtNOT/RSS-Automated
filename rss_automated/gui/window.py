@@ -212,6 +212,9 @@ class MainWindow(Adw.ApplicationWindow):
         self._banner_command: str | None = None
         self.block_banner.connect("button-clicked", lambda *_: self._on_block_banner())
         content_view.add_top_bar(self.block_banner)
+        # Queued downloads held back by low disk space or a metered connection (not a user pause).
+        self.held_banner = Adw.Banner(button_label="Preferences", action_name="win.preferences", use_markup=False)
+        content_view.add_top_bar(self.held_banner)
 
         self.search_bar = Gtk.SearchBar()
         sbox = Gtk.Box(spacing=6)
@@ -364,6 +367,10 @@ class MainWindow(Adw.ApplicationWindow):
             text = "No feeds yet"
         if dl.get("blocked"):
             text += f" · {dl['blocked']}"
+        held = bool(dl.get("blocked")) and not dl.get("paused") and bool(dl.get("queued"))
+        if held:
+            self.held_banner.set_title(dl["blocked"])
+        self.held_banner.set_revealed(held)
         tip = text
         blocks = dl.get("host_blocks") or {}
         for host, b in blocks.items():

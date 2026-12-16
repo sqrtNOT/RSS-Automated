@@ -71,7 +71,9 @@ def check_probe_filters(info: dict[str, Any], filters: dict[str, Any]) -> str | 
     return None
 
 
-def state_for_new_item(policy: str, filter_failure: str | None) -> str:
+def state_for_new_item(policy: str, filter_failure: str | None, media_kind: str = "video") -> str:
+    if policy == "auto" and media_kind == "article":
+        return db.NEW  # a text post (Substack, blogs): nothing for yt-dlp to download, just read it
     if policy == "auto":
         return db.PENDING_REVIEW if filter_failure else db.QUEUED
     if policy == "manual":

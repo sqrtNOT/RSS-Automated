@@ -440,3 +440,32 @@ def test_live_from_start_flag(service, tmp_path):
     url = "https://www.youtube.com/watch?v=livelivel01"
     assert "--live-from-start" in build_download_argv(service.ytdlp, url, live_from_start=True, **kw)
     assert "--live-from-start" not in build_download_argv(service.ytdlp, url, **kw)
+
+
+def test_low_disk_reason_and_kind(service, monkeypatch):
+    import shutil
+    from collections import namedtuple
+    Usage = namedtuple("Usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: Usage(100e9, 96e9, 4.0e9))
+    service.config.set("downloads", "min_free_space", "5G")
+    manager = DownloadManager(service)
+    manager.blocked_reason = manager._blocked()
+    assert manager.blocked_reason.startswith("Only 4.0 GB free") and "at least 5G" in manager.blocked_reason
+    assert manager.held_kind() == "disk"
+    service.config.set("downloads", "paused", True)
+    manager.blocked_reason = manager._blocked()
+    assert manager.held_kind() == "paused"
+
+
+def test_js_runtime_enabled_when_only_node_is_installed(service, monkeypatch):
+    import shutil
+    from rss_automated import ytdlp as ytdlp_mod
+    installed = {"node": "/usr/bin/node"}
+    monkeypatch.setattr(shutil, "which", lambda name: installed.get(name))
+    monkeypatch.setattr(ytdlp_mod.YtDlp, "_has_option", lambda self, opt: True)
+    assert service.ytdlp.js_runtime_args() == ["--js-runtimes", "node:/usr/bin/node"]
+    installed["deno"] = "/usr/bin/deno"  # yt-dlp's default: nothing to add
+    assert service.ytdlp.js_runtime_args() == []
+    del installed["deno"]
+    monkeypatch.setattr(ytdlp_mod.YtDlp, "_has_option", lambda self, opt: False)  # older yt-dlp
+    assert service.ytdlp.js_runtime_args() == []

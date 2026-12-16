@@ -95,6 +95,7 @@ class Entry:
     views: int | None = None
     media_kind: str = "video"
     duration: int | None = None
+    page_url: str | None = None  # the entry's <link>, when the media URL is an enclosure
 
 
 @dataclass
@@ -120,7 +121,7 @@ def _is_video_host(url: str) -> bool:
 
 # Bump when parse() extracts more from the same feed XML: stored ETags are then dropped once
 # so existing items get re-parsed instead of the server answering 304 Not Modified.
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 
 IMG_TAG = re.compile(r"<img\b[^>]*>", re.I)
 
@@ -237,6 +238,7 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
             views=views,
             media_kind=kind,
             duration=_duration(e.get("itunes_duration")),
+            page_url=urljoin(base_url, link) if link and media_url else None,
         ))
     return out
 

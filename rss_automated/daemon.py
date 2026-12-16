@@ -166,7 +166,17 @@ class Daemon:
         elif kind == "profiles_changed":
             self._signal("ProfilesChanged", None)
 
+    HELD_NOTIFY_GAP = 3600  # don't re-notify if free space hovers around the limit
+
     def _status_changed(self) -> None:
+        kind = self.downloads.held_kind()
+        if kind != getattr(self, "_held_kind", None):
+            self._held_kind = kind
+            last = getattr(self, "_held_notified_at", 0.0)
+            if kind in ("disk", "metered") and self.notifier and time.time() - last > self.HELD_NOTIFY_GAP \
+                    and self.db.scalar("SELECT count(*) FROM items WHERE state = 'queued'"):
+                self._held_notified_at = time.time()
+                self.notify("Downloads are on hold", self.downloads.blocked_reason or "")
         self._signal("StatusChanged", "(s)", (json.dumps(self.status()),))
 
     def _on_method_call(self, _conn, _sender, _path, _iface, method: str, params: GLib.Variant,

@@ -108,6 +108,9 @@ def safe_dirname(name: str, limit: int = 100) -> str:
     return (name or "Unknown").replace("%", "%%")
 
 
+_OPTION_CACHE: dict[tuple[Any, str], bool] = {}
+
+
 class YtDlp:
     def __init__(self, config: Config):
         self.config = config
@@ -128,7 +131,37 @@ class YtDlp:
         browser = self.config.get("ytdlp", "cookies_from_browser")
         if browser:
             argv += ["--cookies-from-browser", str(browser)]
+        argv += self.js_runtime_args()
         return argv
+
+    def js_runtime_args(self) -> list[str]:
+        """YouTube needs a JavaScript runtime to solve its challenges; without one some formats are
+        missing and downloads 403 more often. yt-dlp only looks for deno by default, so enable
+        node or bun when that's what is installed (and this yt-dlp knows the option)."""
+        if self.config.get("ytdlp", "use_user_config") or shutil.which("deno"):
+            return []
+        for name in ("node", "bun"):
+            path = shutil.which(name)
+            if path:
+                return ["--js-runtimes", f"{name}:{path}"] if self._has_option("--js-runtimes") else []
+        return []
+
+    def _has_option(self, option: str) -> bool:
+        """Whether this yt-dlp's --help lists `option`, cached until the binary changes."""
+        path = shutil.which(self.binary) or self.binary
+        try:
+            stamp = (path, os.stat(path).st_mtime)
+        except OSError:
+            return False
+        cached = _OPTION_CACHE.get((stamp, option))
+        if cached is None:
+            try:
+                out = subprocess.run([path, "--help"], capture_output=True, text=True, timeout=30,
+                                     stdin=subprocess.DEVNULL).stdout
+            except (OSError, subprocess.SubprocessError):
+                out = ""
+            cached = _OPTION_CACHE[(stamp, option)] = option in out
+        return cached
 
     def _run(self, args: list[str], url: str | None = None, timeout: int = 120) -> str:
         argv = self.base_argv() + args

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import db, paths, policy
+from . import db, paths, policy, substack
 from .config import parse_size
 from .service import Service
 from .ytdlp import AUTH, BLOCKED, PERMANENT, DownloadJob, YtDlpError, build_download_argv, is_403
@@ -278,8 +278,16 @@ class DownloadManager:
         free = shutil.disk_usage(probe_dir).free
         need = parse_size(self.config.get("downloads", "min_free_space") or "0")
         if free < need:
-            return f"Less than {self.config.get('downloads', 'min_free_space')} free in {root}"
+            shown = f"~/{root.relative_to(Path.home())}" if root.is_relative_to(Path.home()) else str(root)
+            return (f"Only {free / 1e9:.1f} GB free on the disk with {shown}; downloads wait until there's "
+                    f"at least {self.config.get('downloads', 'min_free_space')}")
         return None
+
+    def held_kind(self) -> str | None:
+        """Why queued downloads aren't starting, as a stable word: paused / metered / disk."""
+        r = self.blocked_reason or ""
+        return None if not r else "paused" if r == "Downloads are paused" else \
+            "metered" if "metered" in r else "disk"
 
     def _start_jobs(self) -> None:
         reason = self._blocked()
@@ -341,6 +349,17 @@ class DownloadManager:
             self.on_status()
             self.wake()
 
+    @staticmethod
+    def _media_url(item: dict[str, Any]) -> str:
+        """What yt-dlp fetches: the item's URL, except a Substack post with a video (whose page
+        yt-dlp can't always read) goes straight to the video stream."""
+        url = item["canonical_url"]
+        if item["media_kind"] == "video" and substack.post_api_url(url):
+            video = substack.find_video(url)
+            if video:
+                return video.stream_url
+        return url
+
     def _set(self, item_id: int, **cols: Any) -> None:
         sets = ", ".join(f"{k} = ?" for k in cols)
         self.db.execute(f"UPDATE items SET {sets} WHERE id = ?", (*cols.values(), item_id))
@@ -362,7 +381,8 @@ class DownloadManager:
 
         # 1. Metadata probe: live status, duration filters, extractor alias.
         try:
-            info = self.service.ytdlp.probe(item["canonical_url"])
+            media_url = self._media_url(item)
+            info = self.service.ytdlp.probe(media_url)
         except YtDlpError as e:
             self._handle_failure(item, str(e), e.category)
             return
@@ -385,7 +405,8 @@ class DownloadManager:
                 self._set(item_id, state=db.NEW, read=1,
                           note="Not downloaded: live streams are switched off for this channel")
                 return
-        if info.get("extractor_key") and info.get("id"):
+        if info.get("extractor_key") and info.get("id") and info["extractor_key"].lower() != "generic":
+            # (A plain file link's "id" is its file name: every Substack MP3 is "transcoded".)
             survivor = self.service.add_alias(item_id, info["extractor_key"], str(info["id"]))
             if survivor != item_id:
                 log.info("item %s is a duplicate of %s; merged", item_id, survivor)
@@ -422,7 +443,7 @@ class DownloadManager:
         temp.mkdir(parents=True, exist_ok=True)
         try:
             argv = build_download_argv(
-                self.service.ytdlp, item["canonical_url"], root=root, folder=folder, profile=profile,
+                self.service.ytdlp, media_url, root=root, folder=folder, profile=profile,
                 temp_dir=temp, archive=paths.archive_file(),
                 rate_limit=self.config.get("downloads", "rate_limit") or "",
                 channel_folders=self.config.get("downloads", "channel_folders") is not False,

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import db, feeds, paths, policy, ytdlp_update
+from . import db, feeds, paths, policy, substack, ytdlp_update
 from .canonical import alias_key, canonicalize
 from .config import Config
 from .db import Database
@@ -258,6 +258,7 @@ class Service:
         new_ids: list[int] = []
         if res.status == 200:
             parsed = feeds.parse(res.content, feed["url"])
+            self._substack_videos(feed_id, parsed)
             if not parsed.is_feed:
                 failures = feed["consecutive_failures"] + 1
                 self.db.execute(
@@ -332,7 +333,7 @@ class Service:
                     state = db.QUEUED if (idx < latest_n and not failure) else db.NEW
                     read = 0 if state == db.QUEUED or feed["policy"] == "read_only" else 1
                 else:
-                    state = policy.state_for_new_item(feed["policy"], failure)
+                    state = policy.state_for_new_item(feed["policy"], failure, kind)
                     read = 0
                 note = f"Held for review: {failure}" if failure and feed["policy"] == "auto" and not initial else None
                 if hidden_here:
@@ -382,6 +383,19 @@ class Service:
                 if e.yt_video_id:
                     out[e.yt_video_id] = ctype
         return out
+
+    def _substack_videos(self, feed_id: int, parsed: feeds.ParsedFeed) -> None:
+        """A Substack podcast feed links only the audio; posts that also have a video become
+        video items pointing at the post (see substack.py). Only asked for entries not seen yet."""
+        for e in parsed.entries:
+            if not (e.page_url and substack.is_podcast_audio(e.url)):
+                continue
+            if self.db.one("SELECT 1 FROM item_sources WHERE feed_id = ? AND entry_guid = ?", (feed_id, e.guid)):
+                continue
+            video = substack.find_video(e.page_url)
+            if video:
+                e.url, e.media_kind = e.page_url, "video"
+                e.duration = video.duration or e.duration
 
     TYPES_RECHECK_SECONDS = 24 * 3600
 

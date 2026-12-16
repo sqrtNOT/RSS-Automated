@@ -50,6 +50,9 @@ git clone https://github.com/sqrtNOT/RSS-Automated.git && cd RSS-Automated
   - **Check for Missed Videos**
 
   YouTube feeds only list the latest 15 uploads. If you were offline for a long time, Check for Missed Videos pages through the channel with yt-dlp.
+- **Substack** publications work as ordinary feeds (`https://NAME.substack.com/feed`). A podcast feed there only links the audio, so for each new episode the app asks Substack's post API whether there's a video too; if so the item is a Video (up to 1080p) and that's what downloads, otherwise the MP3. Text-only posts show up to read and are never auto-downloaded.
+- **Low disk space** (below *Keep at least this much disk free*, 5G by default) or a metered connection holds queued downloads; a banner says why and a desktop notification goes out once.
+- **YouTube's JavaScript challenge:** yt-dlp needs a JavaScript runtime for some YouTube formats. It only looks for deno by default, so when node or bun is installed instead the app passes `--js-runtimes` for you.
 - **Live streams and premieres** are checked with yt-dlp before downloading. By default a stream that's live waits in Downloading (rechecked every 30 minutes) and downloads once it ends and YouTube posts the recording. **Record Now** on a waiting stream (`rssa record ID`), or *Record while live* in a channel's settings, records it while live, from the start of the stream (`--live-from-start`).
 - **Preferences:**
   - download folder
