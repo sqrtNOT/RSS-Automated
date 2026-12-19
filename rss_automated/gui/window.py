@@ -18,6 +18,11 @@ from .proxy import DaemonProxy
 from .widgets import STATE_LABELS, ItemRow, SizedPicture, Thumbnails, ago, duration, linkify, size, type_label, until
 
 PAGE_SIZE = 300
+# Actions that take an item out of a view: its row goes at once instead of after the daemon reports.
+LEAVES_VIEW = {"review": {"dismiss", "download"}, "failed": {"dismiss", "download"}, "downloads": {"cancel"},
+               "downloaded": {"delete_local"}}
+RELOAD_COALESCE_MS = 30  # long enough to merge a burst of change signals, too short to notice
+LEAVING_GRACE_S = 5.0  # how long a reload keeps hiding such a row while the daemon catches up
 SCROLLBAR_GUTTER = 12  # px between list content and the overlay scrollbar
 
 SMART_VIEWS = [
@@ -105,7 +110,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.rows: dict[int, ItemRow] = {}
         self.sidebar_rows: dict[tuple[str, Any], SidebarRow] = {}
         self.search_text = ""
-        self._select_after: int | None = None
+        self._leaving: dict[int, float] = {}
         self._pre_search_view: tuple[str, Any] | None = None
         self._sidebar_headers: dict[str, Gtk.ListBoxRow] = {}
         self.kind_filter = ""
@@ -426,7 +431,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.reload_list(keep=True)
             return GLib.SOURCE_REMOVE
 
-        GLib.timeout_add(250, run)
+        GLib.timeout_add(RELOAD_COALESCE_MS, run)
 
     def reload_all(self, select: tuple[str, Any] | None = None) -> None:
         self.reload_sidebar()
@@ -687,36 +692,32 @@ class MainWindow(Adw.ApplicationWindow):
         return dict((k, label) for k, label, _ in SMART_VIEWS).get(kind, kind)
 
     def reload_list(self, keep: bool = True) -> None:
-        items = self._query()
-        selected = set(self.selected_ids()) if keep else set()
-        scroll = self.list_scroller.get_vadjustment().get_value() if keep else 0
+        now = time.monotonic()
+        self._leaving = {i: t for i, t in self._leaving.items() if now - t < LEAVING_GRACE_S}
+        items = [it for it in self._query() if it["id"] not in self._leaving]
         new_ids = [i["id"] for i in items]
         old_ids = [r.item_id for r in self._list_rows()]
+        reorder = self.view[0] == "downloads"
+        selected = set(self.selected_ids())
+        self.list.handler_block_by_func(self._on_selection)
         if keep and new_ids == old_ids:
             for it in items:
                 self.rows[it["id"]].update(it)
+        elif keep and reorder:
+            self._patch_rows(items, reorder)
+        elif keep:
+            self._bind_rows(items, selected)
         else:
-            self.list.handler_block_by_func(self._on_selection)
             clear_listbox(self.list)
             self.rows.clear()
-            reorder = self.view[0] == "downloads"
             for it in items:
                 row = ItemRow(it, self.thumbs, self.item_action)
                 if reorder:
                     self._make_draggable(row)
                 self.rows[it["id"]] = row
                 self.list.append(row)
-            for i in selected:
-                if i in self.rows:
-                    self.list.select_row(self.rows[i])
-            if self._select_after is not None and not any(i in self.rows for i in selected):
-                # The selected video was just deleted: select the one that took its place.
-                rows = self._list_rows()
-                if rows:
-                    self.list.select_row(rows[min(self._select_after, len(rows) - 1)])
-                self._select_after = None
-            self.list.handler_unblock_by_func(self._on_selection)
-            GLib.idle_add(lambda: self.list_scroller.get_vadjustment().set_value(scroll) and False)
+            GLib.idle_add(lambda: self.list_scroller.get_vadjustment().set_value(0) and False)
+        self.list.handler_unblock_by_func(self._on_selection)
         title = self.view_title()
         self.window_title.set_title(title)
         count = f"{len(items)}{'+' if len(items) >= self.limit else ''}"
@@ -736,6 +737,76 @@ class MainWindow(Adw.ApplicationWindow):
             self.empty.set_title(heading)
             self.empty.set_description(desc)
             self.list_stack.set_visible_child_name("empty")
+        self._on_selection(self.list)
+
+    def _patch_rows(self, items: list[dict[str, Any]], reorder: bool) -> None:
+        wanted = {it["id"] for it in items}
+        for row in self._list_rows():
+            if row.item_id not in wanted:
+                self.list.remove(row)
+                self.rows.pop(row.item_id, None)
+        for pos, it in enumerate(items):
+            row = self.rows.get(it["id"])
+            if row is None:
+                row = ItemRow(it, self.thumbs, self.item_action)
+                self.rows[it["id"]] = row
+                self.list.insert(row, pos)
+            else:
+                if row.get_index() != pos:
+                    was_selected = row.is_selected()
+                    self.list.remove(row)
+                    self.list.insert(row, pos)
+                    if was_selected:
+                        self.list.select_row(row)
+                row.update(it)
+            if reorder and not row.reorderable:
+                self._make_draggable(row)
+
+    def _bind_rows(self, items: list[dict[str, Any]], selected: set[int]) -> None:
+        """Show these items in the rows already there, by position, adding or removing rows only
+        at the end. When an item leaves, the rows below keep their widgets and take the next
+        item. That matters for clicking: GTK sends a click to the widget the pointer last moved
+        over, so if the row under a still pointer were replaced, the next click on its X would
+        go to the list (selecting the row) and not to the new button."""
+        rows = self._list_rows()
+        for pos, it in enumerate(items):
+            if pos < len(rows):
+                rows[pos].update(it)
+            else:
+                row = ItemRow(it, self.thumbs, self.item_action)
+                self.list.append(row)
+        for row in rows[len(items):]:
+            self.list.remove(row)
+        self.rows = {r.item_id: r for r in self._list_rows()}
+        self._apply_selection(selected)
+
+    def _apply_selection(self, ids: set[int]) -> None:
+        for row in self.rows.values():
+            if (row.item_id in ids) != row.is_selected():
+                (self.list.select_row if row.item_id in ids else self.list.unselect_row)(row)
+
+    def _drop_rows(self, ids: list[int]) -> None:
+        """Take items out now, for an action that moves them out of this view."""
+        rows = self._list_rows()
+        positions = [n for n, r in enumerate(rows) if r.item_id in ids]
+        if not positions:
+            return
+        now = time.monotonic()
+        for n in positions:
+            self._leaving[rows[n].item_id] = now
+        remaining = [r.item for r in rows if r.item_id not in ids]
+        selected = set(self.selected_ids())
+        if selected & set(ids):
+            selected -= set(ids)
+            if remaining:  # the next item takes its place
+                selected.add(remaining[min(positions[0], len(remaining) - 1)]["id"])
+        self.list.handler_block_by_func(self._on_selection)
+        if self.view[0] == "downloads":
+            self._patch_rows(remaining, True)
+            self._apply_selection(selected)
+        else:
+            self._bind_rows(remaining, selected)
+        self.list.handler_unblock_by_func(self._on_selection)
         self._on_selection(self.list)
 
     def _list_rows(self) -> list[ItemRow]:
@@ -964,13 +1035,16 @@ class MainWindow(Adw.ApplicationWindow):
                 heading, body = f"Move {len(ids)} downloaded videos to the trash?", "You can restore them from the trash."
 
             def go() -> None:
-                rows = self._list_rows()
-                positions = [n for n, r in enumerate(rows) if r.item_id in ids]
-                self._select_after = min(positions) if positions else None  # next video takes its place
                 self.proxy.call("SetItemState", ids, action, "{}")
+                self._leave_view(ids, action)
             self._confirm(heading, body, "Move to Trash", go)
             return
         self.proxy.call("SetItemState", ids, action, "{}")
+        self._leave_view(ids, action)
+
+    def _leave_view(self, ids: list[int], action: str) -> None:
+        if not self.search_text and action in LEAVES_VIEW.get(self.view[0], ()):
+            self._drop_rows(ids)
 
     def _on_block_banner(self) -> None:
         channel = self._banner_update_channel

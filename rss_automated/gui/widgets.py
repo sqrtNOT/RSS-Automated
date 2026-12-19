@@ -149,19 +149,17 @@ class Thumbnails:
                 tmp = path.with_suffix(".tmp")
                 tmp.write_bytes(data)
                 tmp.replace(path)
+            # Decode here, not on the UI thread, where a screenful of thumbnails stalls clicks.
+            texture = Gdk.Texture.new_from_filename(str(path))
         except Exception:  # noqa: BLE001 - a missing thumbnail is cosmetic
             with self.lock:
                 self.pending.pop(url, None)
             return
-        GLib.idle_add(self._deliver, url, path)
+        GLib.idle_add(self._deliver, url, texture)
 
-    def _deliver(self, url: str, path: Path) -> bool:
+    def _deliver(self, url: str, texture: Gdk.Texture) -> bool:
         with self.lock:
             callbacks = self.pending.pop(url, [])
-        try:
-            texture = Gdk.Texture.new_from_filename(str(path))
-        except GLib.Error:
-            return GLib.SOURCE_REMOVE
         self.textures[url] = texture
         for cb in callbacks:
             cb(texture)
@@ -185,6 +183,9 @@ class SizedPicture(Gtk.Picture):
         return h, h, -1, -1
 
 
+REPEAT_CLICK_S = 2.0
+
+
 class ItemRow(Gtk.ListBoxRow):
     """One row in the item list."""
 
@@ -196,6 +197,8 @@ class ItemRow(Gtk.ListBoxRow):
         self.on_action = on_action
         self.add_css_class("item-row")
         self.reorderable = False
+        self._buttons_key: tuple | None = None
+        self._sent: tuple[int, str, float] = (0, "", 0.0)  # the last action clicked: item, action, when
 
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin_top=6, margin_bottom=6,
                       margin_start=6, margin_end=6)
@@ -233,11 +236,23 @@ class ItemRow(Gtk.ListBoxRow):
     def _button(self, icon: str, tooltip: str, action: str, *classes: str) -> Gtk.Button:
         b = Gtk.Button(icon_name=icon, tooltip_text=tooltip, css_classes=["flat", "circular", *classes],
                        valign=Gtk.Align.CENTER)
-        b.connect("clicked", lambda *_: self.on_action([self.item_id], action))
+        b.connect("clicked", self._on_button, action)
         return b
 
+    def _on_button(self, _b: Gtk.Button, action: str) -> None:
+        # Never make the buttons insensitive here to block a second click: GTK then moves the
+        # pointer off them, and with the mouse held still the next click goes to the list.
+        if action not in ("play", "delete_local"):
+            now = time.monotonic()
+            if self._sent[:2] == (self.item_id, action) and now - self._sent[2] < REPEAT_CLICK_S:
+                return  # a double click on the same item; the first one is on its way
+            self._sent = (self.item_id, action, now)
+        self.on_action([self.item_id], action)
+
     def update(self, item: dict[str, Any]) -> None:
+        """Show this item. It may be a different item than before: lists reuse rows."""
         self.item = item
+        self.item_id = item["id"]
         title = html.escape(item["title"] or item["canonical_url"])
         self.title.set_markup(title if item["read"] else f"<b>{title}</b>")
         bits = [item.get("feed_name") or "", type_label(item), ago(item.get("published_at") or item.get("first_seen_at"))]
@@ -255,8 +270,16 @@ class ItemRow(Gtk.ListBoxRow):
         if item.get("thumbnail_url") != self.thumb_url:
             self.thumb_url = item.get("thumbnail_url")
             self.picture.set_paintable(None)
-            self.thumbs.get(self.thumb_url, self._set_thumb)
+            url = self.thumb_url
+            # The row may show another item by the time a slow thumbnail arrives.
+            self.thumbs.get(url, lambda texture: url == self.thumb_url and self._set_thumb(texture))
 
+        # Rebuild the buttons only when they change: replacing a button between a click's press
+        # and release (a reload lands every time the daemon reports a change) loses the click.
+        key = (item["state"], item.get("live_status"), bool(item.get("local_path")), self.reorderable)
+        if key == self._buttons_key:
+            return
+        self._buttons_key = key
         while (child := self.buttons.get_first_child()) is not None:
             self.buttons.remove(child)
         state = item["state"]
