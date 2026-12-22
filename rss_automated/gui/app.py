@@ -63,7 +63,10 @@ class App(Adw.Application):
         self.add_action(quit_action)
         for action, accels in (("app.quit", ["<Control>q"]), ("win.add-feed", ["<Control>n"]),
                                ("win.refresh-all", ["F5", "<Control>r"]), ("win.search", ["<Control>f"]),
-                               ("win.preferences", ["<Control>comma"]), ("win.shortcuts", ["<Control>question"])):
+                               ("win.preferences", ["<Control>comma"]), ("win.shortcuts", ["<Control>question"]),
+                               ("win.zoom-in", ["<Control>plus", "<Control>equal", "<Control>KP_Add"]),
+                               ("win.zoom-out", ["<Control>minus", "<Control>KP_Subtract"]),
+                               ("win.zoom-reset", ["<Control>0", "<Control>KP_0"])):
             self.set_accels_for_action(action, accels)
 
     def do_command_line(self, command_line: Gio.ApplicationCommandLine) -> int:

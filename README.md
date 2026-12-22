@@ -83,6 +83,8 @@ Each YouTube channel's settings have **Show from this channel: Videos / Shorts /
 
 Press Ctrl+F (or the magnifier) and type. Search covers everything the app knows: video titles, descriptions, links and channel names, across every view. The list shows all matching videos, and the sidebar narrows to the channels involved, with match counts. Searching a creator's name finds their own channel and every channel whose videos mention or link to them. Click a channel or a view such as Review to narrow the results; clear the search to go back to where you were.
 
+**Zoom:** Ctrl+Plus and Ctrl+Minus (or Ctrl+scroll) make the whole window bigger or smaller, and Ctrl+0 resets it. The main menu has the same controls at the top (− 100% +). The level is kept between runs (`general.zoom` in the config).
+
 ### Download queue order
 
 Downloads run in queue order. Ones you start yourself go after your other manual downloads and ahead of automatic ones. In the Downloading view, drag a queued item by its handle to reorder it, or use the ⤒ ↑ ↓ ⤓ buttons in the detail pane (Alt+↑/↓ also work).

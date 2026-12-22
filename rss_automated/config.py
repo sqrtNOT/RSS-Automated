@@ -44,6 +44,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         "notify_downloaded": True,
         "notify_feed_failing": True,
         "player": "",  # empty = xdg-open
+        "zoom": 1.0,  # the window's size: Ctrl+Plus / Ctrl+Minus / Ctrl+0
     },
 }
 

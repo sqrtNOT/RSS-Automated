@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from .. import USER_AGENT, paths
+from .zoom import Zoom
 
 STATE_LABELS = {
     "new": ("", ""),
@@ -75,6 +76,25 @@ def until(ts: float | None) -> str:
         return f"in {n} hour{'s' if n != 1 else ''}"
     n = int(d // 86400)
     return f"in {n} day{'s' if n != 1 else ''}"
+
+
+def countdown(ts: float, now: float | None = None) -> str:
+    """A ticking time left: '9:41:05', or '2d 03:41:05' past a day."""
+    left = int(ts - (now if now is not None else time.time()))
+    if left <= 0:
+        return "now"
+    days, rest = divmod(left, 86400)
+    h, rest = divmod(rest, 3600)
+    m, s = divmod(rest, 60)
+    clock = f"{h}:{m:02d}:{s:02d}" if not days else f"{days}d {h:02d}:{m:02d}:{s:02d}"
+    return clock
+
+
+def scheduled_at(item: dict[str, Any]) -> float | None:
+    """When a scheduled stream or premiere downloads, if this item is one."""
+    if item.get("state") == "waiting" and item.get("live_status") == "is_upcoming" and item.get("next_attempt_at"):
+        return item["next_attempt_at"]
+    return None
 
 
 def duration(seconds: int | None) -> str:
@@ -173,8 +193,12 @@ class SizedPicture(Gtk.Picture):
 
     def __init__(self, width: int, shrink: bool = False, **kwargs: Any):
         super().__init__(content_fit=Gtk.ContentFit.COVER, can_shrink=True, **kwargs)
-        self.width = width
+        self.base_width = width
         self.shrink = shrink
+
+    @property
+    def width(self) -> int:
+        return round(self.base_width * Zoom.factor)
 
     def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
         if orientation == Gtk.Orientation.HORIZONTAL:
@@ -200,6 +224,7 @@ class ItemRow(Gtk.ListBoxRow):
         self.add_css_class("item-row")
         self.reorderable = False
         self._buttons_key: tuple | None = None
+        self.countdown_to: float | None = None
         self._sent: tuple[int, str, float] = (0, "", 0.0)  # the last action clicked: item, action, when
 
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin_top=6, margin_bottom=6,
@@ -262,8 +287,9 @@ class ItemRow(Gtk.ListBoxRow):
             bits.append(size(item["download_bytes"]))
         self.subtitle.set_text(" · ".join(b for b in bits if b))
         label, cls = STATE_LABELS.get(item["state"], (item["state"], ""))
-        if item["state"] == "waiting" and item.get("live_status") == "is_upcoming" and item.get("next_attempt_at"):
-            label = f"Downloads {until(item['next_attempt_at'])}"
+        self.countdown_to = scheduled_at(item)
+        if self.countdown_to:
+            label = self._countdown_text()
         self.state_chip.set_text(label)
         self.state_chip.set_visible(bool(label))
         self.state_chip.set_css_classes(["chip", cls] if cls else ["chip"])
@@ -305,6 +331,15 @@ class ItemRow(Gtk.ListBoxRow):
             handle = Gtk.Image(icon_name="list-drag-handle-symbolic", css_classes=["dim-label", "drag-handle"],
                                tooltip_text="Drag to reorder (Alt+↑/↓)", valign=Gtk.Align.CENTER, margin_start=4)
             self.buttons.append(handle)
+
+    def _countdown_text(self) -> str:
+        left = countdown(self.countdown_to) if self.countdown_to else ""
+        return "Downloading now" if left == "now" else f"Downloads in {left}"
+
+    def tick(self) -> None:
+        """Once a second, for a scheduled stream: count down."""
+        if self.countdown_to:
+            self.state_chip.set_text(self._countdown_text())
 
     def _set_thumb(self, texture: Gdk.Texture) -> None:
         self.picture.set_paintable(texture)

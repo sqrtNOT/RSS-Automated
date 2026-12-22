@@ -13,9 +13,12 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango
 
 from .. import db as dbm
 from .. import paths
+from ..config import Config
 from .dialogs import POLICY_LABELS, POLICY_NAMES, AddFeedDialog, FeedSettingsDialog, PreferencesDialog
 from .proxy import DaemonProxy
-from .widgets import STATE_LABELS, ItemRow, SizedPicture, Thumbnails, ago, duration, linkify, size, type_label, until
+from . import zoom as zoomlib
+from .widgets import (STATE_LABELS, ItemRow, SizedPicture, Thumbnails, ago, countdown, duration, linkify, scheduled_at,
+                      size, type_label, until)
 
 PAGE_SIZE = 300
 # Actions that take an item out of a view: its row goes at once instead of after the daemon reports.
@@ -119,9 +122,15 @@ class MainWindow(Adw.ApplicationWindow):
         self._sidebar_pending = False
         self._read_timer = 0
         self._detail_id: int | None = None
+        self._zoom_save = 0
+        self._detail_countdown: tuple[Gtk.Label, list[str], int, float] | None = None
+        self.zoom = zoomlib.Zoom()
+        self.zoom.set(Config().get("general", "zoom"))  # read here: the GUI may start before the daemon
 
         self._build()
         self._install_actions()
+        self.zoom.on_change = self._zoom_changed
+        self._update_zoom_actions()
         self._subscribe()
         self.refresh_status()
         self.reload_sidebar()
@@ -144,6 +153,11 @@ class MainWindow(Adw.ApplicationWindow):
         add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Add Feed (Ctrl+N)", action_name="win.add-feed")
         side_header.pack_start(add)
         menu = Gio.Menu()
+        zoom_section = Gio.Menu()
+        zoom_item = Gio.MenuItem.new(None, None)
+        zoom_item.set_attribute_value("custom", GLib.Variant("s", "zoom"))
+        zoom_section.append_item(zoom_item)
+        menu.append_section(None, zoom_section)
         menu.append("Refresh All Feeds", "win.refresh-all")
         menu.append("Preferences", "win.preferences")
         imp = Gio.Menu()
@@ -157,8 +171,10 @@ class MainWindow(Adw.ApplicationWindow):
         section.append("Keyboard Shortcuts", "win.shortcuts")
         section.append("About RSS-automated", "win.about")
         menu.append_section(None, section)
-        side_header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
-                                            tooltip_text="Main Menu"))
+        menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
+                                  tooltip_text="Main Menu")
+        menu_btn.get_popover().add_child(self._zoom_row(), "zoom")
+        side_header.pack_end(menu_btn)
         self.refresh_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh All (F5)",
                                       action_name="win.refresh-all")
         side_header.pack_end(self.refresh_btn)
@@ -281,6 +297,10 @@ class MainWindow(Adw.ApplicationWindow):
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._on_key)
         self.add_controller(keys)
+        scroll = Gtk.EventControllerScroll(propagation_phase=Gtk.PropagationPhase.CAPTURE,
+                                           flags=Gtk.EventControllerScrollFlags.VERTICAL | Gtk.EventControllerScrollFlags.DISCRETE)
+        scroll.connect("scroll", self._on_ctrl_scroll)
+        self.add_controller(scroll)
 
     # ============================================================== actions
     def _install_actions(self) -> None:
@@ -296,6 +316,9 @@ class MainWindow(Adw.ApplicationWindow):
         add("export", lambda _: self.export_opml())
         add("about", lambda _: self._about())
         add("shortcuts", lambda _: self._shortcuts())
+        add("zoom-in", lambda _: self.set_zoom(zoomlib.step(self.zoom.level, 1)))
+        add("zoom-out", lambda _: self.set_zoom(zoomlib.step(self.zoom.level, -1)))
+        add("zoom-reset", lambda _: self.set_zoom(zoomlib.DEFAULT))
         add("search", lambda _: self.search_btn.set_active(not self.search_btn.get_active()))
         add("mark-all-read", lambda _: self.mark_all_read())
         add("feed-settings", lambda fid: self.feed_settings(fid), "x")
@@ -324,6 +347,7 @@ class MainWindow(Adw.ApplicationWindow):
         p.subscribe("StatusChanged", lambda s: self._set_status(json.loads(s)))
         p.watch_name(lambda: self.banner.set_revealed(False), lambda: self.banner.set_revealed(True))
         GLib.timeout_add_seconds(30, lambda: (self.refresh_status(), True)[1])
+        self._tick()
 
     def _start_daemon(self) -> None:
         try:
@@ -873,6 +897,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     # ================================================================ detail
     def _show_detail(self, item_id: int | None) -> None:
+        self._detail_countdown = None
         self._detail_id = item_id
         while (child := self.detail_box.get_first_child()) is not None:
             self.detail_box.remove(child)
@@ -904,17 +929,25 @@ class MainWindow(Adw.ApplicationWindow):
         status_bits = [state_label] if state_label else []
         if item["state"] == "downloaded" and item["download_bytes"]:
             status_bits.append(size(item["download_bytes"]))
-        if item["state"] == "waiting" and item["next_attempt_at"]:
-            status_bits.append(f"downloading {until(item['next_attempt_at'])}" if item.get("live_status") == "is_upcoming"
-                               else f"checking again {until(item['next_attempt_at'])}")
+        scheduled = scheduled_at(item)
+        if scheduled:
+            countdown_at = len(status_bits)
+            status_bits.append("")  # filled in, and ticked, below
+        elif item["state"] == "waiting" and item["next_attempt_at"]:
+            status_bits.append(f"checking again {until(item['next_attempt_at'])}")
         if item["state"] == "queued":
             order = [r["id"] for r in self.db.query("SELECT id FROM items WHERE state = 'queued' ORDER BY queue_pos, id")]
             if item["id"] in order:
                 status_bits.append(f"#{order.index(item['id']) + 1} of {len(order)} in the queue")
         if item["state"] == "queued" and item["next_attempt_at"] and item["error"]:
             status_bits.append(f"retry {item['attempts']} {until(item['next_attempt_at'])}")
+        self._detail_countdown = None
         if status_bits:
-            box.append(Gtk.Label(label=" · ".join(status_bits), xalign=0, css_classes=["heading"]))
+            status = Gtk.Label(label=" · ".join(status_bits), xalign=0, css_classes=["heading", "numeric"])
+            box.append(status)
+            if scheduled:
+                self._detail_countdown = (status, status_bits, countdown_at, scheduled)
+                self._tick_detail()
         if item["state"] == "downloading":
             self._detail_progress = Gtk.ProgressBar(show_text=True, text="Starting…")
             box.append(self._detail_progress)
@@ -1277,6 +1310,72 @@ class MainWindow(Adw.ApplicationWindow):
                         website="https://github.com/sqrtnot/RSS-automated", license_type=Gtk.License.MIT_X11,
                         developer_name="RSS-automated contributors").present(self)
 
+    # ============================================================ countdowns
+    def _tick(self) -> bool:
+        """Once a second: scheduled streams count down, in the list and the detail pane."""
+        for row in self.rows.values():
+            if row.countdown_to:
+                row.tick()
+        self._tick_detail()
+        # Next tick just after the clock's next second, so the count never skips or stutters.
+        GLib.timeout_add(1000 - int(time.time() * 1000) % 1000 + 5, self._tick)
+        return GLib.SOURCE_REMOVE
+
+    def _tick_detail(self) -> None:
+        if not self._detail_countdown:
+            return
+        label, bits, at, when = self._detail_countdown
+        left = countdown(when)
+        bits[at] = "downloading now" if left == "now" else f"downloads in {left}"
+        label.set_label(" · ".join(b for b in bits if b))
+
+    # ================================================================== zoom
+    def _zoom_row(self) -> Gtk.Widget:
+        """The "−  100%  +" row at the top of the main menu."""
+        box = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER, margin_top=3, margin_bottom=3)
+        box.append(Gtk.Button(icon_name="zoom-out-symbolic", action_name="win.zoom-out", tooltip_text="Zoom Out (Ctrl+−)",
+                              css_classes=["flat", "circular"]))
+        self.zoom_label = Gtk.Button(label=zoomlib.label(self.zoom.level), action_name="win.zoom-reset",
+                                     tooltip_text="Reset Zoom (Ctrl+0)", css_classes=["flat", "numeric"], width_request=72)
+        box.append(self.zoom_label)
+        box.append(Gtk.Button(icon_name="zoom-in-symbolic", action_name="win.zoom-in", tooltip_text="Zoom In (Ctrl++)",
+                              css_classes=["flat", "circular"]))
+        return box
+
+    def _update_zoom_actions(self) -> None:
+        level = self.zoom.level
+        for action, enabled in (("zoom-in", level < zoomlib.LEVELS[-1]), ("zoom-out", level > zoomlib.LEVELS[0])):
+            act = self.lookup_action(action)
+            if act:
+                act.set_enabled(enabled)
+
+    def _on_ctrl_scroll(self, ctrl: Gtk.EventControllerScroll, _dx: float, dy: float) -> bool:
+        if not ctrl.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK or dy == 0:
+            return False
+        self.set_zoom(zoomlib.step(self.zoom.level, -1 if dy > 0 else 1))
+        return True
+
+    def set_zoom(self, level: float) -> None:
+        self.zoom.set(level)
+
+    def _zoom_changed(self, level: float) -> None:
+        if hasattr(self, "zoom_label"):
+            self.zoom_label.set_label(zoomlib.label(level))
+        self._update_zoom_actions()
+        for row in self._list_rows():
+            row.picture.queue_resize()
+        if self._detail_id is not None:
+            self._show_detail(self._detail_id)  # its picture is sized when it's made
+        # Save once the keys stop: the config file belongs to the daemon.
+        if self._zoom_save:
+            GLib.source_remove(self._zoom_save)
+
+        def save() -> bool:
+            self._zoom_save = 0
+            self.proxy.call("SetConfig", "general", "zoom", json.dumps(level))
+            return GLib.SOURCE_REMOVE
+        self._zoom_save = GLib.timeout_add(600, save)
+
     def _shortcuts(self) -> None:
         dialog = Adw.Dialog(title="Keyboard Shortcuts", content_width=420)
         view = Adw.ToolbarView()
@@ -1285,7 +1384,9 @@ class MainWindow(Adw.ApplicationWindow):
         for title, keys in (("Items", [("j / k", "Next / previous item"), ("d", "Download"), ("x", "Dismiss"),
                                         ("m", "Toggle read"), ("o", "Open in browser"), ("Enter", "Play or open")]),
                             ("App", [("Ctrl+N", "Add feed"), ("F5 / Ctrl+R", "Refresh all"), ("Ctrl+F", "Search"),
-                                     ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit")])):
+                                     ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit")]),
+                            ("Zoom", [("Ctrl+Plus", "Zoom in"), ("Ctrl+Minus", "Zoom out"), ("Ctrl+0", "Reset zoom"),
+                                      ("Ctrl+Scroll", "Zoom in or out")])):
             g = Adw.PreferencesGroup(title=title)
             for k, desc in keys:
                 row = Adw.ActionRow(title=desc)
