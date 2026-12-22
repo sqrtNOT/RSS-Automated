@@ -469,3 +469,58 @@ def test_js_runtime_enabled_when_only_node_is_installed(service, monkeypatch):
     del installed["deno"]
     monkeypatch.setattr(ytdlp_mod.YtDlp, "_has_option", lambda self, opt: False)  # older yt-dlp
     assert service.ytdlp.js_runtime_args() == []
+
+
+@pytest.mark.parametrize("message, seconds", [
+    ("[youtube] WNg8TZ-Vw-0: Premieres in 10 hours", 10 * 3600),
+    ("ERROR: [youtube] abc: This live event will begin in 3 days.", 3 * 86400),
+    ("[youtube] abc: Premieres in 45 minutes", 45 * 60),
+    ("[youtube] abc: This live event will begin in a few moments.", 5 * 60),
+    ("[youtube] abc: Premiere will begin shortly", 5 * 60),
+    ("[youtube] abc: Video unavailable", None),
+    ("HTTP Error 403: Forbidden", None),
+])
+def test_scheduled_start_delay(message, seconds):
+    from rss_automated.ytdlp import scheduled_start_delay
+    assert scheduled_start_delay(message) == seconds
+
+
+def test_scheduled_stream_error_waits_instead_of_failing(service, manager):
+    a, *_ = queued_setup(service, 1)
+    service.set_items([a], "download")
+    manager._handle_failure(service.db.item(a), "[youtube] WNg8TZ-Vw-0: Premieres in 10 hours", TRANSIENT)
+    it = service.db.item(a)
+    assert it["state"] == db.WAITING and it["live_status"] == "is_upcoming"
+    assert it["attempts"] == 0 and it["error"] is None
+    assert abs(it["next_attempt_at"] - (time.time() + 10 * 3600 + 600)) < 5  # starts, plus a little grace
+    assert it["note"].startswith("Scheduled to start ")
+
+
+def test_upcoming_probe_waits_until_start_and_late_streams_dont_loop(service, monkeypatch):
+    subscribe(service, CH_A, [("upcoming001", "a premiere")], policy="manual")
+    item_id = service.db.one("SELECT id FROM items")["id"]
+    manager = DownloadManager(service)
+    starts = time.time() + 17 * 3600
+    monkeypatch.setattr(service.ytdlp, "probe", lambda url: {
+        "live_status": "is_upcoming", "release_timestamp": starts, "extractor_key": "Youtube", "id": "upcoming001"})
+    service.set_items([item_id], "download")
+    manager._process(item_id)
+    it = service.db.item(item_id)
+    assert it["state"] == db.WAITING and abs(it["next_attempt_at"] - (starts + 600)) < 1
+
+    # Past its start time but still not on: look again in a few minutes, not right away.
+    monkeypatch.setattr(service.ytdlp, "probe", lambda url: {
+        "live_status": "is_upcoming", "release_timestamp": time.time() - 3600, "extractor_key": "Youtube", "id": "upcoming001"})
+    service.db.execute("UPDATE items SET state = 'queued' WHERE id = ?", (item_id,))
+    manager._process(item_id)
+    assert service.db.item(item_id)["next_attempt_at"] >= time.time() + 4 * 60
+
+
+def test_scheduled_labels():
+    gi = pytest.importorskip("gi")
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("Gtk", "4.0")
+    from rss_automated.gui.widgets import until
+    assert until(time.time() + 17 * 3600 + 60) == "in 17 hours"
+    assert until(time.time() + 3600 + 60) == "in 1 hour"
+    assert until(time.time() + 2 * 86400 + 60) == "in 2 days"

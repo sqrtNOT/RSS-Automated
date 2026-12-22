@@ -77,7 +77,10 @@ def cmd_list(_c: Client | None, a: argparse.Namespace) -> None:
         print(json.dumps(rows, indent=2, default=str))
         return
     for r in rows:
-        print(f"{r['id']:>6}  {r['state']:<14} {_age(r['published_at']):>4}  {(r['feed_name'] or '')[:20]:<20}  {r['title'][:70]}")
+        state = r["state"]
+        if state == "waiting" and r.get("live_status") == "is_upcoming" and r.get("next_attempt_at"):
+            state = f"dl {_until(r['next_attempt_at'])}"  # a scheduled stream: when it downloads
+        print(f"{r['id']:>6}  {state:<14} {_age(r['published_at']):>4}  {(r['feed_name'] or '')[:20]:<20}  {r['title'][:70]}")
 
 
 def cmd_refresh(c: Client, a: argparse.Namespace) -> None:

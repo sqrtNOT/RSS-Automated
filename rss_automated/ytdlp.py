@@ -75,6 +75,28 @@ class YtDlpError(RuntimeError):
         return self.category == PERMANENT
 
 
+_UNIT_SECONDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 7 * 86400}
+# YouTube's words for a stream or premiere that hasn't started: "Premieres in 10 hours",
+# "This live event will begin in 3 days", "Premiere will begin shortly".
+_STARTS_IN = re.compile(r"\b(?:premieres?|live event will begin|will begin|begins|starts?)\s+in\s+"
+                        r"(\d+|an?|one)\s+(second|minute|hour|day|week)s?\b", re.I)
+_STARTS_SOON = re.compile(r"\b(?:will begin|begins|starts?) (?:shortly|in a few moments|soon)\b|"
+                          r"\bwaiting for (?:the )?(?:stream|premiere) to start\b", re.I)
+STARTS_SOON_S = 5 * 60
+
+
+def scheduled_start_delay(message: str) -> float | None:
+    """Seconds until a scheduled stream or premiere starts, from yt-dlp's error; None if the
+    error isn't about that."""
+    m = _STARTS_IN.search(message)
+    if m:
+        n = 1 if m.group(1).lower() in ("a", "an", "one") else int(m.group(1))
+        return float(n * _UNIT_SECONDS[m.group(2).lower()])
+    if _STARTS_SOON.search(message):
+        return float(STARTS_SOON_S)
+    return None
+
+
 def classify_error(stderr: str) -> tuple[str, str]:
     """(short message, category) from yt-dlp's stderr."""
     lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
@@ -213,7 +235,9 @@ class YtDlp:
 
     def probe(self, url: str) -> dict[str, Any]:
         """Metadata for one item: live status, duration, extractor id (for alias keys)."""
-        info = self.run_json(url, ["--no-playlist"], timeout=120)
+        # A scheduled stream or premiere has no formats yet. Without this yt-dlp fails ("Premieres in
+        # 10 hours"); with it, it reports live_status "is_upcoming" and the start time.
+        info = self.run_json(url, ["--no-playlist", "--ignore-no-formats-error"], timeout=120)
         keep = ("id", "extractor_key", "title", "duration", "live_status", "release_timestamp", "timestamp",
                 "webpage_url", "channel_id", "uploader", "thumbnail", "description", "media_type")
         return {k: info.get(k) for k in keep}

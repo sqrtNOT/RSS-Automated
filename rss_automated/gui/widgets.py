@@ -71,8 +71,10 @@ def until(ts: float | None) -> str:
     if d < 3600:
         return f"in {max(1, int(d // 60))} min"
     if d < 86400:
-        return f"in {int(d // 3600)} h"
-    return f"in {int(d // 86400)} d"
+        n = int(d // 3600)
+        return f"in {n} hour{'s' if n != 1 else ''}"
+    n = int(d // 86400)
+    return f"in {n} day{'s' if n != 1 else ''}"
 
 
 def duration(seconds: int | None) -> str:
@@ -260,6 +262,8 @@ class ItemRow(Gtk.ListBoxRow):
             bits.append(size(item["download_bytes"]))
         self.subtitle.set_text(" · ".join(b for b in bits if b))
         label, cls = STATE_LABELS.get(item["state"], (item["state"], ""))
+        if item["state"] == "waiting" and item.get("live_status") == "is_upcoming" and item.get("next_attempt_at"):
+            label = f"Downloads {until(item['next_attempt_at'])}"
         self.state_chip.set_text(label)
         self.state_chip.set_visible(bool(label))
         self.state_chip.set_css_classes(["chip", cls] if cls else ["chip"])

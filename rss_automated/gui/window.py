@@ -905,7 +905,8 @@ class MainWindow(Adw.ApplicationWindow):
         if item["state"] == "downloaded" and item["download_bytes"]:
             status_bits.append(size(item["download_bytes"]))
         if item["state"] == "waiting" and item["next_attempt_at"]:
-            status_bits.append(f"checking again {until(item['next_attempt_at'])}")
+            status_bits.append(f"downloading {until(item['next_attempt_at'])}" if item.get("live_status") == "is_upcoming"
+                               else f"checking again {until(item['next_attempt_at'])}")
         if item["state"] == "queued":
             order = [r["id"] for r in self.db.query("SELECT id FROM items WHERE state = 'queued' ORDER BY queue_pos, id")]
             if item["id"] in order:

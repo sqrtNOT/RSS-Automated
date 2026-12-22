@@ -238,7 +238,7 @@ For each entry, compute a **canonical key** and upsert into `items` on it:
 - Max age: ignore entries older than N days. This catches old entries a feed republishes.
 
 **Live and premiere handling** (replaces upstream's `views == 0`): before downloading, probe `live_status`.
-- `is_upcoming`: state `waiting`, re-check at `release_timestamp` + 10 min.
+- `is_upcoming`: state `waiting`, re-check at `release_timestamp` + 10 min (at least 5 min from now, so a stream that's late to start isn't probed in a loop). The probe passes `--ignore-no-formats-error` so yt-dlp reports a scheduled stream's `live_status` and start time instead of failing; if a step still fails with YouTube's "Premieres in 10 hours" / "This live event will begin in 3 days" / "will begin shortly", the delay is read from the message and the item waits the same way, without spending a retry. The GUI shows "Downloads in N hours" for it; `rssa list` shows `dl in Nh`.
 - `is_live`: wait until the stream becomes `was_live` or `post_live`. This is configurable; you can choose "record live" instead.
 - `not_live` or `was_live`: download.
 

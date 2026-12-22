@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from . import db, paths, policy, substack
 from .config import parse_size
 from .service import Service
-from .ytdlp import AUTH, BLOCKED, PERMANENT, DownloadJob, YtDlpError, build_download_argv, is_403
+from .ytdlp import AUTH, BLOCKED, PERMANENT, DownloadJob, YtDlpError, build_download_argv, is_403, scheduled_start_delay
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +39,13 @@ def short_id(url: str) -> str:
     return re.sub(r"\.[A-Za-z0-9]{2,5}$", "", name)[:40]
 
 
+def scheduled_note(starts_at: float, now: float | None = None) -> str:
+    """Why a scheduled stream or premiere is waiting, in words."""
+    t, today = time.localtime(starts_at), time.localtime(now or time.time())
+    fmt = "%H:%M" if t[:3] == today[:3] else "%a %b %-d, %H:%M"
+    return f"Scheduled to start {time.strftime(fmt, t)}. It downloads by itself once it's on."
+
+
 def live_wait_note(live: str, started: float | None, now: float | None = None) -> str:
     """Why a stream is waiting, in words: shown under the item's status."""
     if live == "post_live":
@@ -51,6 +58,7 @@ def live_wait_note(live: str, started: float | None, now: float | None = None) -
     return (f"Live now{since}. It downloads by itself once the stream ends and YouTube posts the recording, "
             "or press Record Now to record it from the start.")
 PREMIERE_GRACE = 10 * 60
+UPCOMING_MIN_RECHECK = 5 * 60  # a stream that's late to start: look again this often, not in a loop
 BLOCK_BASE = 30 * 60
 BLOCK_MAX = 12 * 3600
 AUTH_NOTE = ("This video needs a signed-in account (age-restricted, members-only or private). "
@@ -425,8 +433,7 @@ class DownloadManager:
 
         live_mode = filters.get("live_mode", "wait")
         if live == "is_upcoming":
-            when = (info.get("release_timestamp") or time.time() + 3600) + PREMIERE_GRACE
-            self._set(item_id, state=db.WAITING, next_attempt_at=when, note="Waiting for the premiere or stream to start")
+            self._wait_for_start(item_id, info.get("release_timestamp") or time.time() + 3600)
             return
         record = live == "is_live" and (live_mode == "record" or bool(item["live_record"]))
         if (live == "is_live" and not record) or live == "post_live":
@@ -511,7 +518,17 @@ class DownloadManager:
             return
         self._handle_failure(item, result.error or "download failed", result.category)
 
+    def _wait_for_start(self, item_id: int, starts_at: float) -> None:
+        """A scheduled stream or premiere: download it after it starts, not fail now."""
+        when = max(starts_at + PREMIERE_GRACE, time.time() + UPCOMING_MIN_RECHECK)
+        self._set(item_id, state=db.WAITING, next_attempt_at=when, error=None, live_status="is_upcoming",
+                  note=scheduled_note(starts_at))
+
     def _handle_failure(self, item: dict[str, Any], error: str, category: str) -> None:
+        delay = scheduled_start_delay(error)
+        if delay is not None:
+            self._wait_for_start(item["id"], time.time() + delay)
+            return
         host = host_of(item["canonical_url"])
         attempts = item["attempts"] + 1
         if category == AUTH:
