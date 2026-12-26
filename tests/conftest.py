@@ -11,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def isolated_home(tmp_path, monkeypatch):
     """Every test gets its own config/data/cache dirs."""
     monkeypatch.setenv("RSSA_HOME", str(tmp_path / "home"))
+    # Not whatever network the tests happen to run on.
+    monkeypatch.setattr("rss_automated.downloads.ip_families", lambda: [4])
     yield tmp_path
 
 

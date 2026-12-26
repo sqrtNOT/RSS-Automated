@@ -9,13 +9,15 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .canonical import is_safe_media_url
 from .config import Config
@@ -63,6 +65,27 @@ _CATEGORY_RES = [(cat, re.compile("|".join(pats), re.I))
 def is_403(message: str) -> bool:
     """A lone 403 is often a stale URL and worth a normal retry; two in a row from a host count as a block."""
     return bool(re.search(r"HTTP Error 403|403[:\s]+Forbidden", message, re.I))
+
+
+def is_unreachable(message: str) -> bool:
+    """The network itself refused: what forcing IPv6 gives on a network without it."""
+    return bool(re.search(r"Network is unreachable|No route to host|Failed to establish a new connection|"
+                          r"Name or service not known|No address associated|Address family .*not supported|timed out",
+                          message, re.I))
+
+
+def ip_families() -> list[int]:
+    """Which of IPv6 and IPv4 this computer can reach the internet with, the one it uses by default
+    first. Connecting a UDP socket only looks up a route; nothing is sent."""
+    found = []
+    for version, family, addr in ((6, socket.AF_INET6, "2001:4860:4860::8888"), (4, socket.AF_INET, "8.8.8.8")):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
+                s.connect((addr, 53))
+            found.append(version)
+        except OSError:
+            pass
+    return found
 
 
 class YtDlpError(RuntimeError):
@@ -137,6 +160,17 @@ _OPTION_CACHE: dict[tuple[Any, str], bool] = {}
 class YtDlp:
     def __init__(self, config: Config):
         self.config = config
+        self._local = threading.local()
+
+    @contextmanager
+    def over(self, ip_version: int | None) -> Iterator[None]:
+        """Within this block (and thread), run yt-dlp over IPv4 (4) or IPv6 (6) only; None = either."""
+        before = getattr(self._local, "ip_version", None)
+        self._local.ip_version = ip_version
+        try:
+            yield
+        finally:
+            self._local.ip_version = before
 
     # ------------------------------------------------------------ plumbing
     @property
@@ -155,6 +189,9 @@ class YtDlp:
         if browser:
             argv += ["--cookies-from-browser", str(browser)]
         argv += self.js_runtime_args()
+        ip_version = getattr(self._local, "ip_version", None)
+        if ip_version:
+            argv.append(f"-{ip_version}")
         return argv
 
     def js_runtime_args(self) -> list[str]:

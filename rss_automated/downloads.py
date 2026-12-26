@@ -3,7 +3,8 @@ handling, retries with backoff, disk and metered-network guards.
 
 Failures are handled by category (see ytdlp.classify_error):
   auth       -> 'needs_auth' (age/members/private); waits for browser cookies, no retries spent
-  blocked    -> the whole host cools down (30 min doubling to 12 h); items keep their place
+  blocked    -> try the other of IPv4/IPv6 first: sites often block only one of a computer's two
+                addresses. When both are blocked (or there's only one), the whole host cools down (30 min doubling to 12 h); items keep their place
   permanent  -> 'failed'
   transient  -> retried after 5 min, 30 min, 2 h
 Two 403s in a row from one host count as a block; a single 403 is just a transient error."""
@@ -23,7 +24,7 @@ from urllib.parse import urlsplit
 from . import db, paths, policy, substack
 from .config import parse_size
 from .service import Service
-from .ytdlp import AUTH, BLOCKED, PERMANENT, DownloadJob, YtDlpError, build_download_argv, is_403, scheduled_start_delay
+from .ytdlp import AUTH, BLOCKED, PERMANENT, DownloadJob, YtDlpError, build_download_argv, ip_families, is_403, is_unreachable, scheduled_start_delay
 
 log = logging.getLogger(__name__)
 
@@ -95,12 +96,19 @@ class DownloadManager:
         except ValueError:
             self.host_blocks = {}
         self.host_403: dict[str, int] = {}
+        # host -> the IP version (4 or 6) that worked after the other was blocked; used until it's blocked too
+        try:
+            self.host_ip: dict[str, int] = json.loads(self.db.get_meta("host_ip") or "{}")
+        except ValueError:
+            self.host_ip = {}
+        self.host_ip_refused: dict[str, dict[int, str]] = {}  # host -> {IP version: why} since the last success or pause
         self.host_last_finished: dict[str, float] = {}
         self.jobs: dict[int, DownloadJob | None] = {}  # item_id -> job (None while probing)
         self.hosts: dict[int, str] = {}
         self.progress: dict[int, tuple[float, str, str]] = {}
         self.blocked_reason: str | None = None
         self._lock = threading.Lock()
+        self._job = threading.local()  # .ip: the IP version this thread's download is forced to
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -174,6 +182,8 @@ class DownloadManager:
             b.setdefault("diagnosis", None)
             self.host_blocks[host] = b
             self.host_403.pop(host, None)
+            refused = self.host_ip_refused.pop(host, {})  # after the pause, both get another chance
+            b["ip_note"] = self._ip_note(host, refused)
             block = dict(b)
         self._save_blocks()
         log.warning("%s is blocking downloads (%s); pausing it for %d min", host, reason, block_seconds(block["level"]) // 60)
@@ -183,11 +193,45 @@ class DownloadManager:
         self.on_status()
         return block
 
+    @staticmethod
+    def _ip_note(host: str, refused: dict[int, str]) -> str:
+        if len(refused) > 1:
+            return f"{host} refused both the IPv4 and the IPv6 address."
+        only = ip_families()
+        if len(only) == 1:
+            return (f"This network only has IPv{only[0]}, so there was no IPv{10 - only[0]} address to try instead.")
+        return ""
+
+    def _ip_for(self, host: str) -> int | None:
+        """The IP version to force for this host, or None to leave it to the system."""
+        version = self.host_ip.get(host)
+        return version if version and version in ip_families() else None  # networks change
+
+    def _switch_ip(self, host: str, reason: str, used: int | None) -> bool:
+        """The host refused us over one IP version: use the other from now on, if there is one that
+        hasn't been refused too. True if it's worth trying again right away."""
+        available = ip_families()
+        if not available:
+            return False
+        used = used or available[0]
+        with self._lock:
+            refused = self.host_ip_refused.setdefault(host, {})
+            refused.setdefault(used, reason)
+            other = next((v for v in available if v not in refused), None)
+            if other is None:
+                return False
+            self.host_ip[host] = other
+            data = json.dumps(self.host_ip)
+        self.db.set_meta("host_ip", data)
+        log.warning("%s refused IPv%d (%s); trying IPv%d", host, used, reason[:120], other)
+        return True
+
     def clear_host(self, host: str) -> None:
         """Lift a block now (the user asked, or a download from the host worked)."""
         with self._lock:
             changed = self.host_blocks.pop(host, None) is not None
             self.host_403.pop(host, None)
+            self.host_ip_refused.pop(host, None)
         if changed:
             self._save_blocks()
             self.on_status()
@@ -241,6 +285,8 @@ class DownloadManager:
             text, kind = f"Couldn't run the self-test: {e}", "unknown"
         with self._lock:
             if host in self.host_blocks:
+                if kind == "blocked" and self.host_blocks[host].get("ip_note"):
+                    text = f"{self.host_blocks[host]['ip_note']} {text}"
                 self.host_blocks[host].update(diagnosis=text, kind=kind, **extra)
                 block = dict(self.host_blocks[host])
             else:
@@ -351,7 +397,11 @@ class DownloadManager:
     # ------------------------------------------------------------- one job
     def _run_item(self, item_id: int) -> None:
         try:
-            self._process(item_id)
+            with self._lock:
+                host = self.hosts[item_id]
+            self._job.ip = self._ip_for(host)
+            with self.service.ytdlp.over(self._job.ip):
+                self._process(item_id)
         except Exception as e:  # noqa: BLE001
             log.exception("download of item %s crashed", item_id)
             self._fail(item_id, str(e))
@@ -505,6 +555,7 @@ class DownloadManager:
             host = host_of(item["canonical_url"])
             with self._lock:
                 self.host_403.pop(host, None)
+                self.host_ip_refused.pop(host, None)
                 had_block = host in self.host_blocks
             if had_block:
                 self.clear_host(host)
@@ -534,6 +585,17 @@ class DownloadManager:
         if category == AUTH:
             self._set(item["id"], state=db.NEEDS_AUTH, attempts=attempts, error=error, note=AUTH_NOTE)
             self.on_finished(item["id"], False, error)
+            return
+        used = getattr(self._job, "ip", None)
+        refused = self.host_ip_refused.get(host, {})
+        if used and refused and used not in refused and category != BLOCKED and is_unreachable(error):
+            # The fallback address can't get through at all: what counts is the refusal before it.
+            error, category = next(iter(refused.values())), BLOCKED
+            refused[used] = "unreachable"
+        if (category == BLOCKED or is_403(error)) and self._switch_ip(host, error, used):
+            # Straight back in the queue, at the same place and with its retries: the other address may work.
+            self._set(item["id"], state=db.QUEUED, error=None, next_attempt_at=None,
+                      note=f"{host} refused this computer's IPv{10 - self.host_ip[host]} address; trying IPv{self.host_ip[host]}")
             return
         if category != BLOCKED and is_403(error):
             with self._lock:
