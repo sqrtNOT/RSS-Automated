@@ -476,6 +476,7 @@ class DownloadManager:
         elif kind in ("upcoming", "live"):
             kind = "video"
         self._set(item_id, duration_s=info.get("duration") or item["duration_s"], live_status=live, probed=1, media_kind=kind,
+                  starts_at=info.get("release_timestamp") or item["starts_at"],
                   published_at=item["published_at"] or info.get("timestamp") or info.get("release_timestamp"))
         if not item["content_type"] and live in ("is_live", "is_upcoming", "was_live", "post_live"):
             # The feed said "video"; yt-dlp knows it's a stream. Respect the channel's Live switch.

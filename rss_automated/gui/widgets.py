@@ -97,6 +97,21 @@ def scheduled_at(item: dict[str, Any]) -> float | None:
     return None
 
 
+def when_text(item: dict[str, Any], now: float | None = None) -> str:
+    """The time in the line under a title: how long ago it came out, or when it starts."""
+    now = now if now is not None else time.time()
+    start, published = item.get("starts_at"), item.get("published_at") or item.get("first_seen_at")
+    if item.get("media_kind") != "upcoming":
+        return ago(start if start and start <= now else published)
+    if scheduled_at(item):
+        return ""  # its label counts down already
+    if not start:
+        return f"announced {ago(published)}" if published else ""
+    if start > now:
+        return f"starts in {countdown(start, now)}"
+    return "starting soon" if now - start < 6 * 3600 else f"was due {ago(start)}"
+
+
 def duration(seconds: int | None) -> str:
     if not seconds:
         return ""
@@ -282,10 +297,7 @@ class ItemRow(Gtk.ListBoxRow):
         self.item_id = item["id"]
         title = html.escape(item["title"] or item["canonical_url"])
         self.title.set_markup(title if item["read"] else f"<b>{title}</b>")
-        bits = [item.get("feed_name") or "", type_label(item), ago(item.get("published_at") or item.get("first_seen_at"))]
-        if item.get("download_bytes") and item["state"] == "downloaded":
-            bits.append(size(item["download_bytes"]))
-        self.subtitle.set_text(" · ".join(b for b in bits if b))
+        self._show_subtitle()
         label, cls = STATE_LABELS.get(item["state"], (item["state"], ""))
         self.countdown_to = scheduled_at(item)
         if self.countdown_to:
@@ -332,12 +344,21 @@ class ItemRow(Gtk.ListBoxRow):
                                tooltip_text="Drag to reorder (Alt+↑/↓)", valign=Gtk.Align.CENTER, margin_start=4)
             self.buttons.append(handle)
 
+    def _show_subtitle(self) -> None:
+        item = self.item
+        bits = [item.get("feed_name") or "", type_label(item), when_text(item)]
+        if item.get("download_bytes") and item["state"] == "downloaded":
+            bits.append(size(item["download_bytes"]))
+        self.subtitle.set_text(" · ".join(b for b in bits if b))
+
     def _countdown_text(self) -> str:
         left = countdown(self.countdown_to) if self.countdown_to else ""
         return "Downloading now" if left == "now" else f"Downloads in {left}"
 
     def tick(self) -> None:
         """Once a second, for a scheduled stream: count down."""
+        if self.item.get("media_kind") == "upcoming":
+            self._show_subtitle()
         if self.countdown_to:
             self.state_chip.set_text(self._countdown_text())
 

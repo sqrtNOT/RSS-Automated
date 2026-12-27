@@ -110,6 +110,7 @@ class Daemon:
         self.review_notification = 0
         self.last_maintenance = 0.0
         self.last_version_check = 0.0
+        self.checking_upcoming = threading.Lock()
 
     # ======================================================== D-Bus plumbing
     def run(self) -> int:
@@ -367,6 +368,8 @@ class Daemon:
             if self.network.get_network_available() and time.time() - self.last_version_check > VERSION_CHECK_SECONDS:
                 self.last_version_check = time.time()
                 self.call_pool.submit(self._check_ytdlp)
+            if self.network.get_network_available():
+                self.call_pool.submit(self._check_upcoming)
             self._check_failing_feeds()
         except Exception:  # noqa: BLE001
             log.exception("scheduler tick failed")
@@ -474,6 +477,17 @@ class Daemon:
             self.notifier.notify(summary, body, lambda: open_gui("downloads"))
             return GLib.SOURCE_REMOVE
         GLib.idle_add(show)
+
+    def _check_upcoming(self) -> None:
+        if "youtube.com" in self.downloads.active_blocks() or not self.checking_upcoming.acquire(blocking=False):
+            return
+        try:
+            with self.service.ytdlp.over(self.downloads._ip_for("youtube.com")):
+                self.service.check_upcoming()
+        except Exception:  # noqa: BLE001
+            log.exception("looking up stream start times failed")
+        finally:
+            self.checking_upcoming.release()
 
     def _check_ytdlp(self, force: bool = False) -> dict[str, Any]:
         """Is a newer yt-dlp out? Tell the user once per new stable release."""

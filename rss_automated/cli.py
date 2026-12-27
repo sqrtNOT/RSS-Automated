@@ -80,7 +80,9 @@ def cmd_list(_c: Client | None, a: argparse.Namespace) -> None:
         state = r["state"]
         if state == "waiting" and r.get("live_status") == "is_upcoming" and r.get("next_attempt_at"):
             state = f"dl {_until(r['next_attempt_at'])}"  # a scheduled stream: when it downloads
-        print(f"{r['id']:>6}  {state:<14} {_age(r['published_at']):>4}  {(r['feed_name'] or '')[:20]:<20}  {r['title'][:70]}")
+        starts = r.get("starts_at") if r["media_kind"] == "upcoming" else None
+        age = _until(starts) if starts and starts > time.time() else _age(r["published_at"])
+        print(f"{r['id']:>6}  {state:<14} {age:>6}  {(r['feed_name'] or '')[:20]:<20}  {r['title'][:70]}")
 
 
 def cmd_refresh(c: Client, a: argparse.Namespace) -> None:

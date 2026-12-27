@@ -16,8 +16,8 @@ from ..config import Config, player_argv
 from .dialogs import POLICY_LABELS, POLICY_NAMES, AddFeedDialog, FeedSettingsDialog, PreferencesDialog
 from .proxy import DaemonProxy
 from . import zoom as zoomlib
-from .widgets import (STATE_LABELS, ItemRow, SizedPicture, Thumbnails, ago, countdown, duration, linkify, scheduled_at,
-                      size, type_label, until)
+from .widgets import (STATE_LABELS, ItemRow, SizedPicture, Thumbnails, countdown, duration, linkify, scheduled_at,
+                      size, type_label, until, when_text)
 
 PAGE_SIZE = 300
 # Actions that take an item out of a view: its row goes at once instead of after the daemon reports.
@@ -123,6 +123,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._detail_id: int | None = None
         self._zoom_save = 0
         self._detail_countdown: tuple[Gtk.Label, list[str], int, float] | None = None
+        self._detail_meta: tuple[Gtk.Label, dict[str, Any], str] | None = None
         self.zoom = zoomlib.Zoom()
         self.zoom.set(Config().get("general", "zoom"))  # read here: the GUI may start before the daemon
 
@@ -900,8 +901,18 @@ class MainWindow(Adw.ApplicationWindow):
         self.proxy.call("MarkAllRead", kind, json.dumps(scope), on_result=lambda n: self.toast(f"Marked {n} read"))
 
     # ================================================================ detail
+    def _show_detail_meta(self) -> None:
+        if not self._detail_meta:
+            return
+        label, item, source = self._detail_meta
+        when = when_text(item)
+        if item["media_kind"] == "upcoming" and item.get("starts_at"):
+            when += time.strftime(" (%a %-d %b, %H:%M)", time.localtime(item["starts_at"])) if when else ""
+        label.set_label(" · ".join(m for m in (source, type_label(item), when, duration(item["duration_s"])) if m))
+
     def _show_detail(self, item_id: int | None) -> None:
         self._detail_countdown = None
+        self._detail_meta = None
         self._detail_id = item_id
         while (child := self.detail_box.get_first_child()) is not None:
             self.detail_box.remove(child)
@@ -925,9 +936,10 @@ class MainWindow(Adw.ApplicationWindow):
                           css_classes=["title-2"])
         box.append(title)
         sources = self.db.item_feeds(item["id"])
-        meta = [", ".join((f["alt_name"] or f["title"]) for f in sources[:1]),
-                type_label(item), ago(item["published_at"]), duration(item["duration_s"])]
-        box.append(Gtk.Label(label=" · ".join(m for m in meta if m), xalign=0, css_classes=["dim-label"], wrap=True))
+        meta = Gtk.Label(xalign=0, css_classes=["dim-label", "numeric"], wrap=True)
+        box.append(meta)
+        self._detail_meta = (meta, item, ", ".join((f["alt_name"] or f["title"]) for f in sources[:1]))
+        self._show_detail_meta()
 
         state_label, _cls = STATE_LABELS.get(item["state"], (item["state"], ""))
         status_bits = [state_label] if state_label else []
@@ -1325,9 +1337,10 @@ class MainWindow(Adw.ApplicationWindow):
     def _tick(self) -> bool:
         """Once a second: scheduled streams count down, in the list and the detail pane."""
         for row in self.rows.values():
-            if row.countdown_to:
-                row.tick()
+            row.tick()
         self._tick_detail()
+        if self._detail_meta and self._detail_meta[1]["media_kind"] == "upcoming":
+            self._show_detail_meta()
         # Next tick just after the clock's next second, so the count never skips or stutters.
         GLib.timeout_add(1000 - int(time.time() * 1000) % 1000 + 5, self._tick)
         return GLib.SOURCE_REMOVE

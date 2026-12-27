@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from . import paths
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Item states (spec section 7)
 NEW = "new"
@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS items (
     profile_id       INTEGER REFERENCES output_profiles(id) ON DELETE SET NULL,
     probed           INTEGER NOT NULL DEFAULT 0,
     live_status      TEXT,
+    starts_at        REAL,              -- a stream's or premiere's start time, per yt-dlp
+    starts_checked_at REAL,             -- when yt-dlp was last asked for it
     live_record      INTEGER NOT NULL DEFAULT 0  -- Record Now: record this stream while it's live
 );
 CREATE INDEX IF NOT EXISTS items_state ON items(state);
@@ -299,6 +301,11 @@ class Database:
                 self.conn.execute("ALTER TABLE items ADD COLUMN watched_at REAL")
             # When these were watched wasn't recorded; counting from today never deletes one early.
             self.conn.execute("UPDATE items SET watched_at = ? WHERE watched AND watched_at IS NULL", (now(),))
+        if version < 6:
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(items)")}
+            for col in ("starts_at", "starts_checked_at"):
+                if col not in cols:
+                    self.conn.execute(f"ALTER TABLE items ADD COLUMN {col} REAL")
         with self.tx():
             if version < 1:
                 for p in DEFAULT_PROFILES:

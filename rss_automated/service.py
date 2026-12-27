@@ -20,12 +20,15 @@ from . import db, feeds, paths, policy, substack, ytdlp_update
 from .canonical import alias_key, canonicalize, key_from_archive_line
 from .config import Config
 from .db import Database
-from .ytdlp import YtDlp, YtDlpError, validate_extra_args, check_output_template
+from .ytdlp import BLOCKED, YtDlp, YtDlpError, scheduled_start_delay, validate_extra_args, check_output_template
 
 log = logging.getLogger(__name__)
 
 MAX_BACKOFF = 24 * 3600
 FAILING_BADGE_AFTER = 3
+UPCOMING_RECHECK = 6 * 3600  # start times get moved
+STARTED_RECHECK = 15 * 60  # due or live: until it's over
+UPCOMING_GIVE_UP = 14 * 86400  # old placeholders that never went live
 
 Emit = Callable[[str, Any], None]
 
@@ -464,6 +467,49 @@ class Service:
         return [r["id"] for r in self.db.query(
             "SELECT id FROM feeds WHERE enabled = 1 AND (next_fetch_at IS NULL OR next_fetch_at <= ?) ORDER BY next_fetch_at",
             (now or time.time(),))]
+
+    # ================================================ scheduled streams
+    def check_upcoming(self, limit: int = 5) -> list[int]:
+        """The feed gives only when a stream or premiere was announced (and calls any video with no
+        views yet upcoming), so ask yt-dlp when it starts, and later whether it's live or over.
+        Items being downloaded are left to the download queue, which asks for itself."""
+        now = time.time()
+        rows = self.db.query(
+            "SELECT id, canonical_url FROM items WHERE media_kind IN ('upcoming', 'live') AND hidden = 0 "
+            "AND state NOT IN ('queued', 'downloading', 'waiting') AND canonical_key LIKE 'youtube:%' "
+            "AND coalesce(starts_at, published_at, first_seen_at) > ? AND (starts_checked_at IS NULL OR starts_checked_at <= "
+            "CASE WHEN starts_at <= ? OR media_kind = 'live' THEN ? ELSE ? END) "
+            "ORDER BY starts_checked_at IS NOT NULL, coalesce(starts_at, published_at) DESC LIMIT ?",
+            (now - UPCOMING_GIVE_UP, now, now - STARTED_RECHECK, now - UPCOMING_RECHECK, limit))
+        changed: list[int] = []
+        for row in rows:
+            cols: dict[str, Any] = {"starts_checked_at": time.time()}
+            blocked = False
+            try:
+                info = self.ytdlp.probe(row["canonical_url"])
+            except YtDlpError as e:
+                log.info("no start time for item %s: %s", row["id"], e)
+                blocked = e.category == BLOCKED
+                delay = scheduled_start_delay(str(e))
+                if delay is not None:
+                    cols["starts_at"] = time.time() + delay
+            else:
+                live = info.get("live_status")
+                cols["live_status"] = live
+                cols["media_kind"] = {"is_upcoming": "upcoming", "is_live": "live"}.get(live, "video")
+                if live in ("is_upcoming", "is_live", "was_live", "post_live") or info.get("release_timestamp"):
+                    cols["starts_at"] = info.get("release_timestamp")
+                if info.get("duration"):
+                    cols["duration_s"] = info["duration"]
+            sets = ", ".join(f"{k} = ?" for k in cols)
+            self.db.execute(f"UPDATE items SET {sets} WHERE id = ? AND state NOT IN ('queued', 'downloading', 'waiting')",
+                            (*cols.values(), row["id"]))
+            changed.append(row["id"])
+            if blocked:
+                break
+        if changed:
+            self.emit("items_changed", changed)
+        return changed
 
     # ============================================================ backfill
     def backfill(self, feed_id: int, limit: int = 100) -> dict[str, int]:
