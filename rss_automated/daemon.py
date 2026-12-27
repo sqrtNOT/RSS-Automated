@@ -25,7 +25,7 @@ gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 
 from . import APP_ID, DBUS_IFACE, DBUS_NAME, DBUS_PATH, __version__, paths  # noqa: E402
-from .config import Config  # noqa: E402
+from .config import Config, parse_size, player_argv  # noqa: E402
 from .db import Database  # noqa: E402
 from .dbus_api import ERROR_NAME, INTROSPECTION_XML  # noqa: E402
 from .downloads import DownloadManager  # noqa: E402
@@ -248,7 +248,7 @@ class Daemon:
         if action == "dismiss":
             for i in ids:
                 if i in self.downloads.jobs:
-                    self.downloads.cancel(i)
+                    self.downloads.cancel(i, dismiss=True)
         self.service.set_items(ids, action, json.loads(args or "{}"))
         self.downloads.wake()
 
@@ -316,6 +316,8 @@ class Daemon:
 
     def dbus_SetConfig(self, section: str, key: str, value: str) -> None:
         new = json.loads(value)
+        if section == "downloads" and key in ("min_free_space", "rate_limit"):
+            parse_size(new)  # refuse what the download queue couldn't read
         old = self.config.get(section, key)
         self.config.set(section, key, new)
         self.config.save()
@@ -536,11 +538,11 @@ def _error(invocation: Gio.DBusMethodInvocation, message: str) -> bool:
 
 def play(path: str, config: Config) -> None:
     player = config.get("general", "player")
-    argv = [player, "--", path] if player else ["xdg-open", path]
     try:
+        argv = player_argv(player, path) if player else ["xdg-open", path]
         subprocess.Popen(argv, start_new_session=True, stdin=subprocess.DEVNULL)
-    except OSError:
-        log.warning("could not start player %s", argv[0])
+    except (OSError, ValueError):  # ValueError: an unclosed quote in the setting
+        log.warning("could not start player %s", player or "xdg-open")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import copy
 import re
+import shlex
+import shutil
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -81,6 +83,12 @@ def parse_size(value: str | int) -> int:
         raise ValueError(f"bad size: {value!r}")
     mult = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}[m.group(2).upper()]
     return int(float(m.group(1)) * mult)
+
+
+def player_argv(player: str, path: str) -> list[str]:
+    """The command that plays a file. Raises ValueError for a setting with an unclosed quote."""
+    # The whole setting may be one program whose path has spaces in it.
+    return [*([player] if shutil.which(player) else shlex.split(player)), "--", path]
 
 
 class Config:

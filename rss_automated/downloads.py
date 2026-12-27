@@ -144,15 +144,19 @@ class DownloadManager:
         self.on_status()
         self.wake()
 
-    def cancel(self, item_id: int) -> None:
-        """Stop a running or queued download; the item goes back to the Review inbox."""
+    def cancel(self, item_id: int, dismiss: bool = False) -> None:
+        """Stop a running or queued download; the item goes back to the Review inbox.
+        dismiss=True: a running one is dismissed as soon as it has stopped."""
         with self._lock:
             job = self.jobs.get(item_id)
         if job:
+            job.dismiss = dismiss
             job.cancel()
         else:
-            self.db.execute("UPDATE items SET state = 'pending_review', note = 'Download cancelled' "
-                            "WHERE id = ? AND state IN ('queued', 'waiting')", (item_id,))
+            cur = self.db.execute("UPDATE items SET state = 'pending_review', note = 'Download cancelled' "
+                                  "WHERE id = ? AND state IN ('queued', 'waiting', 'downloading')", (item_id,))
+            if cur.rowcount:  # it may have been waiting to resume an earlier attempt
+                shutil.rmtree(paths.temp_download_dir() / f"item-{item_id}", ignore_errors=True)
             self.service.emit("items_changed", [item_id])
 
     def move(self, item_id: int, action: str) -> None:
@@ -338,7 +342,11 @@ class DownloadManager:
         root = self.config.download_root
         probe_dir = root if root.exists() else next((p for p in root.parents if p.exists()), Path.home())
         free = shutil.disk_usage(probe_dir).free
-        need = parse_size(self.config.get("downloads", "min_free_space") or "0")
+        limit = self.config.get("downloads", "min_free_space") or "0"
+        try:
+            need = parse_size(limit)
+        except (TypeError, ValueError):
+            return f"Can't read “{limit}” as the disk space to keep free; downloads wait until it's a size like 5G or 5.5G"
         if free < need:
             shown = f"~/{root.relative_to(Path.home())}" if root.is_relative_to(Path.home()) else str(root)
             return (f"Only {free / 1e9:.1f} GB free on the disk with {shown}; downloads wait until there's "
@@ -373,8 +381,8 @@ class DownloadManager:
         for b in blocks.values():
             self._next_check = min(self._next_check, b["until"] - now + 1)
         candidates = self.db.query(
-            "SELECT * FROM items WHERE state = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
-            "ORDER BY queue_pos, id LIMIT 200", (now,))
+            "SELECT id, canonical_url FROM items WHERE state = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+            "ORDER BY queue_pos, id", (now,))
         for item in candidates:
             host = host_of(item["canonical_url"])
             if host in blocks:
@@ -431,6 +439,10 @@ class DownloadManager:
         self.db.execute(f"UPDATE items SET {sets} WHERE id = ?", (*cols.values(), item_id))
         self.service.emit("items_changed", [item_id])
 
+    def _still_wanted(self, item_id: int) -> bool:
+        """False once the user cancelled: during the probe there's no job to stop, only the state changes."""
+        return self.db.scalar("SELECT state FROM items WHERE id = ?", (item_id,)) == db.DOWNLOADING
+
     def _process(self, item_id: int) -> None:
         item = self.db.item(item_id)
         if not item or item["state"] != db.QUEUED:
@@ -450,7 +462,10 @@ class DownloadManager:
             media_url = self._media_url(item)
             info = self.service.ytdlp.probe(media_url)
         except YtDlpError as e:
-            self._handle_failure(item, str(e), e.category)
+            if self._still_wanted(item_id):
+                self._handle_failure(item, str(e), e.category)
+            return
+        if not self._still_wanted(item_id):
             return
         kind = item["media_kind"]
         live = info.get("live_status")
@@ -510,7 +525,9 @@ class DownloadManager:
         try:
             argv = build_download_argv(
                 self.service.ytdlp, media_url, root=root, folder=folder, profile=profile,
-                temp_dir=temp, archive=paths.archive_file(),
+                temp_dir=temp,
+                # The archive would hold only a plain file link's name, and skip every other "transcoded.mp3".
+                archive=None if generic else paths.archive_file(),
                 rate_limit=self.config.get("downloads", "rate_limit") or "",
                 channel_folders=self.config.get("downloads", "channel_folders") is not False,
                 title=item["title"] if generic else None,
@@ -521,11 +538,6 @@ class DownloadManager:
             self._fail(item_id, str(e))
             return
         attempt = item["attempts"] + 1
-        log_path = paths.logs_dir() / f"item-{item_id}-attempt-{attempt}.log"
-        dl_id = self.db.execute(
-            "INSERT INTO downloads (item_id, status, started_at, attempt, log_path, profile_snapshot_json) VALUES (?,?,?,?,?,?)",
-            (item_id, "running", time.time(), attempt, str(log_path), json.dumps(profile))).lastrowid
-
         last_emit = [0.0]
 
         def progress(pct: float, speed: str, eta: str) -> None:
@@ -535,9 +547,17 @@ class DownloadManager:
                 last_emit[0] = now
                 self.on_progress(item_id, pct, speed, eta)
 
+        log_path = paths.logs_dir() / f"item-{item_id}-attempt-{attempt}.log"
         job = DownloadJob(argv, log_path, temp, on_progress=progress)
         with self._lock:
             self.jobs[item_id] = job
+        # From here a cancel stops the job itself; one that came just before only changed the state.
+        if not self._still_wanted(item_id):
+            shutil.rmtree(temp, ignore_errors=True)
+            return
+        dl_id = self.db.execute(
+            "INSERT INTO downloads (item_id, status, started_at, attempt, log_path, profile_snapshot_json) VALUES (?,?,?,?,?,?)",
+            (item_id, "running", time.time(), attempt, str(log_path), json.dumps(profile))).lastrowid
         result = job.run()
         self.db.execute("UPDATE downloads SET status = ?, finished_at = ?, exit_code = ?, error = ? WHERE id = ?",
                         ("ok" if result.ok else ("cancelled" if result.cancelled else "failed"), time.time(),
@@ -547,6 +567,8 @@ class DownloadManager:
             return
         if result.cancelled:
             self._set(item_id, state=db.PENDING_REVIEW, note="Download cancelled", attempts=attempt)
+            if job.dismiss:
+                self.service.set_items([item_id], "dismiss")
             self.on_finished(item_id, False, "cancelled")
             return
         if result.ok or result.category in (PERMANENT, AUTH):

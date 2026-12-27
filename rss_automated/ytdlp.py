@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .canonical import is_safe_media_url
-from .config import Config
+from .config import Config, parse_size
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +30,14 @@ DENIED_OPTIONS = {
     "--exec", "--exec-before-download", "--config-location", "--config-locations", "--batch-file", "-a",
     "-o", "--output", "-P", "--paths", "--download-archive", "--load-info-json", "--cookies",
     "--netrc-cmd", "--plugin-dirs", "--print-to-file", "--write-link", "-U", "--update", "--update-to",
+    "--use-postprocessor", "--alias",  # both can run --exec under another name
 }
+# A denied short option with its value or other flags attached: -oNAME, -xoNAME.
+_DENIED_SHORT = re.compile(r"-[46CFJceghijknqsvwx]*([oPaU])")
+# yt-dlp accepts the start of a long option (--exe), so those are denied too, except these options in their own right.
+_NOT_SHORTENED = {"--print", "--netrc"}
+# The value after these is meant for another program, so "-ac 2" there isn't yt-dlp's -a.
+_PASSED_ON = {"--postprocessor-args", "--ppa", "--downloader-args", "--external-downloader-args"}
 
 # Error categories, most specific first (spec 6.6, extended):
 #   auth       the video exists but needs a signed-in account (18+, members-only, private).
@@ -132,12 +139,28 @@ def classify_error(stderr: str) -> tuple[str, str]:
     return msg[:500], TRANSIENT
 
 
+def join_passed_on(args: list[str]) -> list[str]:
+    """["--ppa", "-ac 2"] -> ["--ppa=-ac 2"], so yt-dlp can't take the value for an option of its own,
+    which it would if "--ppa" were itself the value of the option before it."""
+    out: list[str] = []
+    for a in args:
+        if out and out[-1] in _PASSED_ON:
+            out[-1] += "=" + a
+        else:
+            out.append(a)
+    return out
+
+
 def validate_extra_args(args: list[str]) -> list[str]:
     """Return the problems with a profile's extra args (empty list = OK)."""
     problems = []
-    for a in args:
+    for a in join_passed_on(args):
         name = a.split("=", 1)[0]
-        if name in DENIED_OPTIONS:
+        if short := _DENIED_SHORT.match(a):
+            name = f"-{short.group(1)}"
+        shortened = name.startswith("--") and name not in _NOT_SHORTENED and \
+            any(d.startswith(name) for d in DENIED_OPTIONS)
+        if name in DENIED_OPTIONS or shortened:
             problems.append(f"{name} is not allowed in a profile")
     return problems
 
@@ -147,10 +170,12 @@ def check_output_template(template: str) -> None:
         raise ValueError("output template must stay inside the download folder")
 
 
-def safe_dirname(name: str, limit: int = 100) -> str:
-    """Folder or file name: no slashes, no leading dots, no yt-dlp template markers."""
+def safe_dirname(name: str, limit: int = 100, max_bytes: int = 255) -> str:
+    """Folder or file name: no slashes, no leading dots, no yt-dlp template markers.
+    Cut to `limit` characters and `max_bytes` bytes: file systems count bytes, and kana take 3 each."""
     name = re.sub(r"[/\\\x00-\x1f]", "_", name).strip().lstrip(".")
-    name = re.sub(r"\s{2,}", " ", name)[:limit].rstrip()
+    name = re.sub(r"\s{2,}", " ", name)[:limit]
+    name = name.encode()[:max_bytes].decode(errors="ignore").rstrip()
     return (name or "Unknown").replace("%", "%%")
 
 
@@ -325,6 +350,7 @@ class DownloadJob:
     proc: subprocess.Popen | None = None
     _cancelled: threading.Event = field(default_factory=threading.Event)
     keep_partials: bool = False
+    dismiss: bool = False  # once cancelled, dismiss the item instead of returning it to Review
 
     def cancel(self, keep_partials: bool = False) -> None:
         """Stop the download. keep_partials=True (daemon shutdown) leaves the temp files so it can resume."""
@@ -418,9 +444,10 @@ def build_download_argv(ytdlp: YtDlp, url: str, *, root: Path, folder: str, prof
     if not channel_folders:
         # Everything straight into the library folder; the channel name moves into the filename.
         template = template.replace("{feed}/", "{feed} - ")
-    template = template.replace("{feed}", safe_dirname(folder))
+    # Without folders the channel name shares the file name's 255 bytes with the date, title and id.
+    template = template.replace("{feed}", safe_dirname(folder, max_bytes=255 if channel_folders else 50))
     if title and title.strip():
-        literal = safe_dirname(title, 150)
+        literal = safe_dirname(title, 150, max_bytes=150 if channel_folders else 120)
         template = re.sub(r"%\(title\)[-#0+ .\d]*[a-zA-Z]", lambda _m: literal, template)
     if published:
         # A bare link has no upload_date (the file name would say "NA"): use the feed's date.
@@ -459,13 +486,13 @@ def build_download_argv(ytdlp: YtDlp, url: str, *, root: Path, folder: str, prof
     if profile.get("sponsorblock"):
         argv += ["--sponsorblock-mark", profile["sponsorblock"]]
     if rate_limit:
-        argv += ["--limit-rate", rate_limit]
+        argv += ["--limit-rate", str(parse_size(rate_limit))]  # yt-dlp itself refuses "5MB"
     if archive is not None:
         argv += ["--download-archive", str(archive)]
     extra = json.loads(profile.get("extra_args_json") or "[]")
     problems = validate_extra_args(extra)
     if problems:
         raise YtDlpError("; ".join(problems), PERMANENT)
-    argv += extra
+    argv += join_passed_on(extra)
     argv += ["--", url]
     return argv

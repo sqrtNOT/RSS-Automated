@@ -277,11 +277,11 @@ The feed only has the latest 15 entries. If a feed's `last_success_at` gap is lo
 | **Audio only** | `-x --audio-format opus`, `--embed-metadata --embed-thumbnail` |
 | **Archive** | best quality, `--write-info-json --write-description --write-thumbnail` |
 
-Default output template: `<root>/<feed alt_name or uploader>/%(upload_date>%Y-%m-%d)s - %(title).150B [%(id)s].%(ext)s`. A raw "extra args" field is available for advanced users. It is checked against a denylist (`--exec`, `-o` outside the root, `--config-locations`) so a profile can't run arbitrary commands.
+Default output template: `<root>/<feed alt_name or uploader>/%(upload_date>%Y-%m-%d)s - %(title).150B [%(id)s].%(ext)s`. A raw "extra args" field is available for advanced users. It is checked against a denylist (`--exec`, `-o`, `--config-locations` and others, including shortened and combined forms such as `--exe` or `-xoNAME`) so a profile can't run arbitrary commands.
 
 ### 6.8 Local library tracking
 - On startup, and every 24 h, check that `local_path` files still exist. Missing files move the item to `deleted_local`, with an option to download again.
-- Optional retention per feed: "keep the last N downloads" or "delete after watched + N days". Deletion goes to the **trash** (`gio trash`), never permanent.
+- Optional retention per feed: "keep the last N downloads" or "delete after watched + N days" (counted from when it was marked watched, or from the download if that is later). Deletion goes to the **trash** (`gio trash`), never permanent.
 
 ---
 

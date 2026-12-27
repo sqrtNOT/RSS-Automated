@@ -84,6 +84,7 @@ class AddFeedDialog(Adw.Dialog):
         self.url_row.set_text(initial_url)
         self.url_row.connect("apply", self._lookup)
         self.url_row.connect("entry-activated", self._lookup)
+        self.url_row.connect("changed", self._address_changed)
         self.spinner = Adw.Spinner(visible=False)
         self.url_row.add_suffix(self.spinner)
         url_group.add(self.url_row)
@@ -122,25 +123,35 @@ class AddFeedDialog(Adw.Dialog):
     def _policy_changed(self, *_: Any) -> None:
         self.policy_row.set_subtitle(POLICY_HELP[POLICY_NAMES[self.policy_row.get_selected()]])
 
+    def _address_changed(self, *_: Any) -> None:
+        """The preview belongs to the old address; Subscribe waits until the new one is looked up."""
+        self.preview = None
+        self.spinner.set_visible(False)
+        self.subscribe_btn.set_sensitive(False)
+
     def _lookup(self, *_: Any) -> None:
         url = self.url_row.get_text().strip()
         if not url:
             return
         self.spinner.set_visible(True)
         self.subscribe_btn.set_sensitive(False)
-        self.win.proxy.call("PreviewFeed", url, on_result=self._show_preview, on_error=self._lookup_failed)
+        self.win.proxy.call("PreviewFeed", url, on_result=lambda p: self._show_preview(url, p),
+                            on_error=self._lookup_failed)
 
     def _lookup_failed(self, msg: str) -> None:
         self.spinner.set_visible(False)
         self.win.toast(f"Couldn't find a feed: {msg}")
 
-    def _show_preview(self, p: dict[str, Any]) -> None:
+    def _show_preview(self, url: str, p: dict[str, Any]) -> None:
+        if url != self.url_row.get_text().strip():
+            return  # the address was changed during the lookup
         self.spinner.set_visible(False)
         self.preview = p
         self.title_row.set_title(GLib.markup_escape_text(p["title"] or p["url"]))
         self.title_row.set_subtitle(GLib.markup_escape_text(p["url"]))
         is_yt = p["kind"].startswith("youtube")
         self.variant_row.set_visible(bool(p.get("variants")))
+        self.variant_row.set_selected(int(p["url"] == p.get("variants", {}).get("no_shorts")))
         self.policy_row.set_selected(1 if is_yt else 2)
         self.result_group.set_visible(True)
         self.organise_group.set_visible(True)
@@ -331,6 +342,13 @@ class FeedSettingsDialog(Adw.PreferencesDialog):
             "max_duration": int(self.max_row.get_value() * 60) or None,
             "max_age_days": int(self.age_row.get_value()) or None,
         })
+        # The service refuses the whole update over one bad field, and by now the dialog is gone:
+        # leave that field as it was so the other changes are still saved.
+        for key in ("title_include", "title_exclude"):
+            problems = policy.validate_filters({key: filters[key]})
+            if problems:
+                self.win.toast(f"Not saved: {problems[0]}")
+                filters[key] = self.feed["filters"].get(key)
         filters = {k: v for k, v in filters.items() if v is not None and v != ""}
         opts = {
             "url": self.url_row.get_text().strip() or self.feed["url"],
@@ -349,6 +367,9 @@ class FeedSettingsDialog(Adw.PreferencesDialog):
         }
         if opts["url"] == self.feed["url"]:
             del opts["url"]
+        elif self.win.db.feed_by_url(opts["url"]):
+            self.win.toast("Feed address not saved: already subscribed to that feed")
+            del opts["url"]
         self.win.proxy.call("UpdateFeed", self.feed["id"], json.dumps(opts),
                             on_result=lambda _: self.win.reload_all())
 
@@ -363,7 +384,8 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
         def setter(section: str, key: str) -> Callable[[Any], None]:
             return lambda value: win.proxy.call("SetConfig", section, key, json.dumps(value),
-                                                on_result=lambda _: win.refresh_status())
+                                                on_result=lambda _: win.refresh_status(),
+                                                on_error=lambda m: self.add_toast(Adw.Toast(title=GLib.markup_escape_text(m))))
 
         # --- General
         general = Adw.PreferencesPage(title="General", icon_name="emblem-system-symbolic")
@@ -426,17 +448,10 @@ class PreferencesDialog(Adw.PreferencesDialog):
         for row in (par, rate, gap, metered, free):
             q.add(row)
         dl.add(q)
-        pg = Adw.PreferencesGroup(title="Output profiles", description="Sets of yt-dlp options feeds can use.")
-        for p in profiles:
-            row = Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), activatable=True,
-                                subtitle=GLib.markup_escape_text("Audio only" if p["audio_only"] else (p["format"] or "best")))
-            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
-            row.connect("activated", lambda _r, prof=p: ProfileDialog(win, prof).present(self))
-            pg.add(row)
-        add = Adw.ButtonRow(title="Add Profile", start_icon_name="list-add-symbolic")
-        add.connect("activated", lambda *_: ProfileDialog(win, None).present(self))
-        pg.add(add)
-        dl.add(pg)
+        self.profiles_group = Adw.PreferencesGroup(title="Output profiles", description="Sets of yt-dlp options feeds can use.")
+        self.profile_rows: list[Gtk.Widget] = []
+        self._show_profiles()
+        dl.add(self.profiles_group)
         self.add(dl)
 
         # --- yt-dlp
@@ -498,6 +513,28 @@ class PreferencesDialog(Adw.PreferencesDialog):
         eg.add(ex)
         ie.add(eg)
         self.add(ie)
+
+    def _show_profiles(self) -> None:
+        """List the profiles as they are now; called again when a profile dialog closes."""
+        for row in self.profile_rows:
+            self.profiles_group.remove(row)
+        self.profile_rows = []
+        for p in self.win.db.profiles():
+            row = Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), activatable=True,
+                                subtitle=GLib.markup_escape_text("Audio only" if p["audio_only"] else (p["format"] or "best")))
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            row.connect("activated", lambda _r, prof=p: self._edit_profile(prof))
+            self.profile_rows.append(row)
+        add = Adw.ButtonRow(title="Add Profile", start_icon_name="list-add-symbolic")
+        add.connect("activated", lambda *_: self._edit_profile(None))
+        self.profile_rows.append(add)
+        for row in self.profile_rows:
+            self.profiles_group.add(row)
+
+    def _edit_profile(self, profile: dict[str, Any] | None) -> None:
+        dialog = ProfileDialog(self.win, profile)
+        dialog.connect("closed", lambda *_: self._show_profiles())
+        dialog.present(self)
 
     def _choose_root(self, *_: Any) -> None:
         dialog = Gtk.FileDialog(title="Download folder")

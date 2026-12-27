@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -13,7 +12,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gtk, Pango
 
 from .. import db as dbm
 from .. import paths
-from ..config import Config
+from ..config import Config, player_argv
 from .dialogs import POLICY_LABELS, POLICY_NAMES, AddFeedDialog, FeedSettingsDialog, PreferencesDialog
 from .proxy import DaemonProxy
 from . import zoom as zoomlib
@@ -587,6 +586,8 @@ class MainWindow(Adw.ApplicationWindow):
                 row.set_count(c["folders"].get(ident, 0))
             elif kind == "tag":
                 row.set_count(c["tags"].get(ident, 0))
+            else:  # all, downloaded: no badge of their own, but a search may have left its match count
+                row.set_count(0)
         self._apply_search_filter()
 
     def _apply_search_filter(self) -> None:
@@ -818,6 +819,8 @@ class MainWindow(Adw.ApplicationWindow):
         now = time.monotonic()
         for n in positions:
             self._leaving[rows[n].item_id] = now
+        # An item may be back while still hidden, e.g. a retry that failed at once: look again after that.
+        GLib.timeout_add(int(LEAVING_GRACE_S * 1000), self.schedule_reload)
         remaining = [r.item for r in rows if r.item_id not in ids]
         selected = set(self.selected_ids())
         if selected & set(ids):
@@ -893,6 +896,7 @@ class MainWindow(Adw.ApplicationWindow):
     def mark_all_read(self) -> None:
         kind, ident = self.view
         scope = {"feed": {"feed_id": ident}, "folder": {"folder_id": ident}, "tag": {"tag": ident}}.get(kind, {})
+        scope.update(search=self.search_text, media_kind=self.kind_filter)  # only what the list shows
         self.proxy.call("MarkAllRead", kind, json.dumps(scope), on_result=lambda n: self.toast(f"Marked {n} read"))
 
     # ================================================================ detail
@@ -1068,8 +1072,15 @@ class MainWindow(Adw.ApplicationWindow):
             else:
                 heading, body = f"Move {len(ids)} downloaded videos to the trash?", "You can restore them from the trash."
 
+            def failed(msg: str) -> None:
+                # What couldn't be trashed is still downloaded: stop hiding it.
+                for i in ids:
+                    self._leaving.pop(i, None)
+                self.reload_list(keep=True)
+                self.toast(msg)
+
             def go() -> None:
-                self.proxy.call("SetItemState", ids, action, "{}")
+                self.proxy.call("SetItemState", ids, action, "{}", on_error=failed)
                 self._leave_view(ids, action)
             self._confirm(heading, body, "Move to Trash", go)
             return
@@ -1164,8 +1175,8 @@ class MainWindow(Adw.ApplicationWindow):
         player = (self.status.get("config", {}).get("general", {}) or {}).get("player")
         if player:
             try:
-                subprocess.Popen([*shlex.split(player), "--", path], start_new_session=True, stdin=subprocess.DEVNULL)
-            except OSError as e:
+                subprocess.Popen(player_argv(player, path), start_new_session=True, stdin=subprocess.DEVNULL)
+            except (OSError, ValueError) as e:
                 self.toast(f"Couldn't start {player}: {e}")
                 return
         else:
@@ -1181,7 +1192,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_key(self, _ctrl: Gtk.EventControllerKey, keyval: int, _code: int, state: Gdk.ModifierType) -> bool:
         focus = self.get_focus()
-        if isinstance(focus, (Gtk.Text, Gtk.TextView, Gtk.Editable)):
+        if self.get_visible_dialog() or isinstance(focus, (Gtk.Text, Gtk.TextView, Gtk.Editable)):
             return False
         ids = self.selected_ids()
         if (state & Gdk.ModifierType.ALT_MASK and keyval in (Gdk.KEY_Up, Gdk.KEY_Down)
@@ -1211,7 +1222,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.item_action(ids[:1], "browser")
         elif keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
             self.item_action(ids, "delete_local")
-        elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and ids[0] in self.rows:
+        elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and ids[0] in self.rows and not isinstance(focus, Gtk.Button):
             self._activate(self.rows[ids[0]])
         else:
             return False

@@ -121,7 +121,7 @@ def _is_video_host(url: str) -> bool:
 
 # Bump when parse() extracts more from the same feed XML: stored ETags are then dropped once
 # so existing items get re-parsed instead of the server answering 304 Not Modified.
-PARSER_VERSION = 5
+PARSER_VERSION = 6
 
 IMG_TAG = re.compile(r"<img\b[^>]*>", re.I)
 
@@ -148,6 +148,16 @@ def _duration(value: str | None) -> int | None:
     return seconds or None
 
 
+def _absolute(base_url: str, url: str) -> str | None:
+    """A link from an entry as an absolute URL; None if it's malformed ("http://[broken", "https://host:abc")."""
+    try:
+        url = urljoin(base_url, url)
+        urlsplit(url).port  # only checked when it's read
+    except ValueError:
+        return None
+    return url
+
+
 def _first_image(text: str | None, base_url: str) -> str | None:
     for tag in IMG_TAG.findall(text or ""):
         src = _attr(tag, "src")
@@ -155,7 +165,7 @@ def _first_image(text: str | None, base_url: str) -> str | None:
             continue
         if _attr(tag, "width") == "1" or _attr(tag, "height") == "1":
             continue  # tracking pixel
-        return urljoin(base_url, src)
+        return _absolute(base_url, src)
     return None
 
 
@@ -164,9 +174,17 @@ def _strip_html(text: str | None) -> str | None:
         return text
     text = IMG_TAG.sub(lambda m: _img_text(m).replace("<", "&lt;"), text)
     text = re.sub(r"(?i)<br\s*/?>|</p>", "\n", text)
-    text = re.sub(r"<[^>]+>", "", text)
+    text = re.sub(r"</?[a-zA-Z!?][^>]*>", "", text)
     text = html.unescape(text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _title(d: Any) -> str:
+    """A feed's or entry's title as plain text. feedparser leaves entities and tags in HTML titles."""
+    title = d.get("title", "") or ""
+    if (d.get("title_detail") or {}).get("type") in ("text/html", "application/xhtml+xml"):
+        title = _strip_html(title) or ""
+    return title
 
 
 def parse(content: bytes, base_url: str = "") -> ParsedFeed:
@@ -174,7 +192,7 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
     feed = d.get("feed", {})
     is_feed = bool(d.get("version")) or bool(d.get("entries"))
     out = ParsedFeed(
-        title=feed.get("title", "") or "",
+        title=_title(feed),
         site_url=feed.get("link"),
         icon_url=(feed.get("image") or {}).get("href") or feed.get("icon") or feed.get("logo"),
         is_feed=is_feed,
@@ -191,9 +209,9 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
                 kind = "audio" if t.startswith("audio/") else "video"
                 break
         url = media_url or link
+        url = _absolute(base_url, url) if url else None
         if not url:
             continue
-        url = urljoin(base_url, url)
         yt_vid = e.get("yt_videoid")
         if yt_vid or _is_video_host(url):
             kind = "video"
@@ -219,7 +237,7 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
         if not thumb:
             for l in e.get("links", []) or []:
                 if (l.get("type") or "").lower().startswith("image/") and l.get("href"):
-                    thumb = urljoin(base_url, l["href"])
+                    thumb = _absolute(base_url, l["href"])
                     break
         if not thumb:
             html_parts = [c.get("value") for c in e.get("content", []) or []] + [description]
@@ -231,7 +249,7 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
         out.entries.append(Entry(
             guid=e.get("id") or e.get("guid") or url,
             url=url,
-            title=e.get("title", "") or "",
+            title=_title(e),
             author=e.get("author"),
             description=description,
             thumbnail=thumb,
@@ -240,7 +258,7 @@ def parse(content: bytes, base_url: str = "") -> ParsedFeed:
             views=views,
             media_kind=kind,
             duration=_duration(e.get("itunes_duration")),
-            page_url=urljoin(base_url, link) if link and media_url else None,
+            page_url=_absolute(base_url, link) if link and media_url else None,
         ))
     return out
 

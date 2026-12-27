@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import db, feeds, paths, policy, substack, ytdlp_update
-from .canonical import alias_key, canonicalize
+from .canonical import alias_key, canonicalize, key_from_archive_line
 from .config import Config
 from .db import Database
 from .ytdlp import YtDlp, YtDlpError, validate_extra_args, check_output_template
@@ -93,7 +93,7 @@ class Service:
         preview = o.get("resolved") or self.preview_feed(url)
         if preview.get("existing_feed_id"):
             raise ServiceError(f"Already subscribed (feed {preview['existing_feed_id']})")
-        feed_url = preview["variants"].get(o.get("variant") or "all", preview["url"])
+        feed_url = preview["variants"].get(o.get("variant"), preview["url"])
         kind, source = preview["kind"], preview["source_id"]
         yt = feeds.parse_youtube_feed_url(feed_url)
         if yt:
@@ -321,7 +321,8 @@ class Service:
                     if ctype and not row["content_type"]:
                         c.execute("UPDATE items SET content_type = ? WHERE id = ?", (ctype, row["id"]))
                     if (feed["policy"] == "auto" and not initial and row["state"] in (db.PENDING_REVIEW, db.NEW)
-                            and not hidden_here and not policy.check_feed_filters(row, filters)):
+                            and not hidden_here and not policy.check_feed_filters(row, filters)
+                            and not (row["media_kind"] == kind == "article")):
                         # Auto wins over manual (spec 6.3 rule 6).
                         c.execute("UPDATE items SET state = 'queued', queued_at = ?, note = NULL WHERE id = ?",
                                   (now, row["id"]))
@@ -331,7 +332,7 @@ class Service:
                 item = {"title": entry.title, "media_kind": kind}
                 failure = policy.check_feed_filters(item, filters)
                 if initial:
-                    state = db.QUEUED if (idx < latest_n and not failure) else db.NEW
+                    state = db.QUEUED if (idx < latest_n and not failure and kind != "article") else db.NEW
                     read = 0 if state == db.QUEUED or feed["policy"] == "read_only" else 1
                 else:
                     state = policy.state_for_new_item(feed["policy"], failure, kind)
@@ -477,11 +478,18 @@ class Service:
             entries = self.ytdlp.flat_playlist(url, limit)
         except YtDlpError as e:
             raise ServiceError(str(e)) from None
+        # What the first sync stored was there when you subscribed: everything older is backlog, not missed.
+        # Later videos can be newer than the gap (a refresh stores the latest 15 first), so those are skipped.
+        backlog = {r["key"] for r in self.db.query(
+            "SELECT k.key FROM item_keys k JOIN item_sources s ON s.item_id = k.item_id WHERE s.feed_id = ? "
+            "AND s.seen_at = (SELECT min(seen_at) FROM item_sources WHERE feed_id = ?)", (feed_id, feed_id))}
         missing: list[feeds.Entry] = []
         for e in entries:
             vid = e["id"]
+            if f"youtube:{vid}" in backlog:
+                break
             if self.db.item_by_key(f"youtube:{vid}"):
-                break  # everything older than the first known video was already seen
+                continue
             missing.append(feeds.Entry(
                 guid=f"yt:video:{vid}", url=f"https://www.youtube.com/watch?v={vid}", title=e.get("title") or "",
                 author=feed.get("title"), description=e.get("description"),
@@ -502,6 +510,7 @@ class Service:
         waiting for the recording."""
         args = args or {}
         changed: list[int] = []
+        not_trashed: list[str] = []
         now = time.time()
         for item_id in item_ids:
             item = self.db.item(item_id)
@@ -528,7 +537,7 @@ class Service:
                     continue
                 self.db.execute("UPDATE items SET state = 'dismissed', read = 1, next_attempt_at = NULL "
                                 "WHERE id = ?", (item_id,))
-                if item["state"] in (db.FAILED, db.NEEDS_AUTH):
+                if item["state"] in (db.FAILED, db.NEEDS_AUTH, db.QUEUED, db.WAITING):
                     # A transient failure keeps its partial download for the next retry; there won't be one.
                     shutil.rmtree(paths.temp_download_dir() / f"item-{item_id}", ignore_errors=True)
             elif action == "restore":
@@ -537,18 +546,22 @@ class Service:
             elif action in ("read", "unread"):
                 self.db.execute("UPDATE items SET read = ? WHERE id = ?", (int(action == "read"), item_id))
             elif action in ("watched", "unwatched"):
-                self.db.execute("UPDATE items SET watched = ?, read = CASE WHEN ? THEN 1 ELSE read END WHERE id = ?",
-                                (int(action == "watched"), int(action == "watched"), item_id))
+                self.db.execute("UPDATE items SET watched = ?, watched_at = ?, read = CASE WHEN ? THEN 1 ELSE read END WHERE id = ?",
+                                (int(action == "watched"), now if action == "watched" else None,
+                                 int(action == "watched"), item_id))
             elif action == "delete_local":
                 if item["local_path"] and not trash(item["local_path"]):
                     # Leave it marked as downloaded: the file is still there.
-                    raise ServiceError(f"Couldn't move {Path(item['local_path']).name} to the trash")
+                    not_trashed.append(Path(item["local_path"]).name)
+                    continue
                 if item["state"] == db.DOWNLOADED:
                     self.db.execute("UPDATE items SET state = 'deleted_local' WHERE id = ?", (item_id,))
             else:
                 raise ServiceError(f"unknown action {action!r}")
             changed.append(item_id)
         self.emit("items_changed", changed)
+        if not_trashed:
+            raise ServiceError(f"Couldn't move {', '.join(not_trashed)} to the trash")
         return changed
 
     # ============================================================ queue order
@@ -641,7 +654,7 @@ class Service:
             return
         keys = {r["key"] for r in self.db.query("SELECT key FROM item_keys WHERE item_id = ?", (item_id,))}
         lines = archive.read_text().splitlines()
-        keep = [ln for ln in lines if ln.strip().lower() not in keys]
+        keep = [ln for ln in lines if keys.isdisjoint(key_from_archive_line(ln))]
         if len(keep) != len(lines):
             archive.write_text("\n".join(keep) + ("\n" if keep else ""))
 
@@ -716,11 +729,13 @@ class Service:
             if not keep_last and not watched_days:
                 continue
             rows = self.db.query(
-                "SELECT i.* FROM items i JOIN item_sources s ON s.item_id = i.id WHERE s.feed_id = ? "
+                "SELECT DISTINCT i.* FROM items i JOIN item_sources s ON s.item_id = i.id WHERE s.feed_id = ? "
                 "AND i.state = 'downloaded' ORDER BY i.downloaded_at DESC", (feed["id"],))
             for idx, item in enumerate(rows):
                 expired = keep_last and idx >= keep_last
-                if watched_days and item["watched"] and item["downloaded_at"] and now - item["downloaded_at"] > watched_days * 86400:
+                # A file downloaded again after it was watched counts from the new download.
+                if watched_days and item["watched"] and item["downloaded_at"] \
+                        and now - max(item["watched_at"] or now, item["downloaded_at"]) > watched_days * 86400:
                     expired = True
                 if expired:
                     trashed.append(item["id"])

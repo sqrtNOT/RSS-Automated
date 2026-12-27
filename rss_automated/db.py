@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from . import paths
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Item states (spec section 7)
 NEW = "new"
@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS items (
     state            TEXT NOT NULL DEFAULT 'new',
     read             INTEGER NOT NULL DEFAULT 0,
     watched          INTEGER NOT NULL DEFAULT 0,
+    watched_at       REAL,
     local_path       TEXT,
     download_bytes   INTEGER,
     downloaded_at    REAL,
@@ -292,6 +293,12 @@ class Database:
             cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(items)")}
             if "live_record" not in cols:
                 self.conn.execute("ALTER TABLE items ADD COLUMN live_record INTEGER NOT NULL DEFAULT 0")
+        if version < 5:
+            cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(items)")}
+            if "watched_at" not in cols:
+                self.conn.execute("ALTER TABLE items ADD COLUMN watched_at REAL")
+            # When these were watched wasn't recorded; counting from today never deletes one early.
+            self.conn.execute("UPDATE items SET watched_at = ? WHERE watched AND watched_at IS NULL", (now(),))
         with self.tx():
             if version < 1:
                 for p in DEFAULT_PROFILES:
